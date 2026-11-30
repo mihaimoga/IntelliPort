@@ -17,3 +17,6 @@ IntelliPort. If not, see <http://www.opensource.org/licenses/gpl-3.0.html>*/
 
 static constexpr UINT MSG_NAVIGATE = WM_APP + 123;
 static constexpr UINT MSG_RUN_ASYNC_CALLBACK = WM_APP + 124;
+// Posted by the connection threads to the main frame when the link to the device is lost / back again
+static constexpr UINT MSG_CONNECTION_LOST = WM_APP + 125;
+static constexpr UINT MSG_CONNECTION_RESTORED = WM_APP + 126;

@@ -22,6 +22,7 @@ IntelliPort. If not, see <http://www.opensource.org/licenses/gpl-3.0.html>*/
 #include "SocMFC.h"
 #include "RingBuffer.h"
 #include "IncomingDlg.h"
+#include <atomic>
 #include <mutex>
 
 class CMainFrame : public CFrameWndEx
@@ -49,6 +50,7 @@ public:
 	bool SetCaptionBarText(const CString& strMessage);
 	bool HideMessageBar();
 	bool AddText(CString strText);
+	CString GetConnectionMessage(UINT nSerialPortFormatID, UINT nSocketFormatID) const;
 
 #ifdef _DEBUG
 	virtual void AssertValid() const;
@@ -70,7 +72,9 @@ public:
 	CWSocket m_pIncomming;
 	CTime m_pCurrentDateTime;
 	UINT_PTR m_nTimerID;
-	bool m_nThreadRunning;
+	std::atomic<bool> m_nThreadRunning;
+	// Set while the connection is lost and the thread keeps trying to restore it
+	std::atomic<bool> m_bReconnecting;
 	HANDLE m_hSerialPortThread;
 	HANDLE m_hSocketThread;
 	DWORD m_nSerialPortThreadID;
@@ -92,6 +96,8 @@ protected:
 	afx_msg void OnOpenSerialPort();
 	afx_msg void OnCloseSerialPort();
 	afx_msg void OnSendReceive();
+	afx_msg LRESULT OnConnectionLost(WPARAM wParam, LPARAM lParam);
+	afx_msg LRESULT OnConnectionRestored(WPARAM wParam, LPARAM lParam);
 	afx_msg void OnUpdateConfigureSerialPort(CCmdUI* pCmdUI);
 	afx_msg void OnUpdateOpenSerialPort(CCmdUI* pCmdUI);
 	afx_msg void OnUpdateCloseSerialPort(CCmdUI* pCmdUI);

@@ -23,10 +23,103 @@ IntelliPort. If not, see <http://www.opensource.org/licenses/gpl-3.0.html>*/
 #include "InputDlg.h"
 #include "WebBrowserDlg.h"
 #include "CheckForUpdatesDlg.h"
+#include "Messages.h"
+#include <mswsock.h>
+#include <mstcpip.h>
 
 #ifdef _DEBUG
 #define new DEBUG_NEW
 #endif
+
+namespace
+{
+	// Pause between two attempts to restore a lost connection
+	constexpr DWORD RECONNECT_INTERVAL = 1000;
+	// The pause is split in slices, so that closing the connection is never delayed for long
+	constexpr DWORD RECONNECT_POLL_INTERVAL = 100;
+	// Longest time a single attempt to connect to a TCP server is allowed to take
+	constexpr DWORD RECONNECT_CONNECT_TIMEOUT = 1000;
+	// A TCP peer that stays silent for this long is probed, once per interval, until it answers
+	constexpr ULONG KEEPALIVE_IDLE_TIME = 10000;
+	constexpr ULONG KEEPALIVE_INTERVAL = 1000;
+
+	// Sleeps for the requested time and returns false as soon as the connection has to be closed
+	bool WaitWhileRunning(const CMainFrame* pMainFrame, DWORD nMilliseconds)
+	{
+		for (DWORD nElapsed = 0; (nElapsed < nMilliseconds) && pMainFrame->m_nThreadRunning; nElapsed += RECONNECT_POLL_INTERVAL)
+		{
+			::Sleep(RECONNECT_POLL_INTERVAL);
+		}
+		return pMainFrame->m_nThreadRunning;
+	}
+
+	// The connection threads never touch the user interface (the UI thread may be waiting for them to finish),
+	// they only post a notification to the main frame
+	void NotifyFrame(HWND hFrame, UINT nMessage)
+	{
+		if (hFrame != nullptr)
+		{
+			::PostMessage(hFrame, nMessage, 0, 0);
+		}
+	}
+
+	// Opens the serial port with the configured parameters, returns ERROR_SUCCESS or the Windows error code
+	DWORD OpenConfiguredSerialPort(CSerialPort2& pSerialPort)
+	{
+		// Windows requires \\.\COMx format for COM ports >= 10
+		CString strFullPortName;
+		strFullPortName.Format(_T("\\\\.\\%s"), static_cast<LPCWSTR>(theApp.m_strSerialName));
+
+		// FALSE = non-overlapped (synchronous) mode
+		if (pSerialPort.Open(
+			strFullPortName,
+			theApp.m_nBaudRate,                                                // Baud rate (e.g., 9600, 115200)
+			static_cast<CSerialPort2::Parity>(theApp.m_nParity),               // Parity (None, Odd, Even)
+			static_cast<BYTE>(theApp.m_nDataBits),                             // Data bits (7 or 8)
+			static_cast<CSerialPort2::StopBits>(theApp.m_nStopBits),           // Stop bits (1, 1.5, or 2)
+			static_cast<CSerialPort2::FlowControl>(theApp.m_nFlowControl),     // Flow control
+			FALSE))
+		{
+			return ERROR_SUCCESS;
+		}
+
+		const DWORD nError = ::GetLastError();
+		return (nError != ERROR_SUCCESS) ? nError : ERROR_GEN_FAILURE;
+	}
+
+	// Creates the socket that listens for the incoming TCP connections
+	void CreateTcpListener(CWSocket& pSocket)
+	{
+		// Bind to specified local IP address and port
+		pSocket.SetBindAddress(theApp.m_strClientIP);
+		// Create socket with SOCK_STREAM (TCP) type
+		pSocket.CreateAndBind(theApp.m_nClientPort, SOCK_STREAM, AF_INET);
+		// Listen for incoming connections
+		pSocket.Listen();
+	}
+
+	// Creates the UDP socket for bidirectional communication, bound to the local address/port
+	void CreateUdpSocket(CWSocket& pSocket)
+	{
+		pSocket.SetBindAddress(theApp.m_strClientIP);
+		// Create socket with SOCK_DGRAM (UDP) type
+		pSocket.CreateAndBind(theApp.m_nClientPort, SOCK_DGRAM, AF_INET);
+
+		// ICMP "port unreachable" replies are not a lost connection, do not report them as receive errors
+		BOOL bNewBehavior = FALSE;
+		DWORD nBytesReturned = 0;
+		::WSAIoctl(pSocket, SIO_UDP_CONNRESET, &bNewBehavior, static_cast<DWORD>(sizeof(bNewBehavior)), nullptr, 0, &nBytesReturned, nullptr, nullptr);
+	}
+
+	// Lets the TCP stack notice a dead peer (cable pulled, power loss) that never sends a FIN or RST
+	void EnableKeepAlive(CWSocket& pSocket)
+	{
+		tcp_keepalive pKeepAlive = { 1, KEEPALIVE_IDLE_TIME, KEEPALIVE_INTERVAL };
+		DWORD nBytesReturned = 0;
+		// Best effort, the connection works without it
+		::WSAIoctl(pSocket, SIO_KEEPALIVE_VALS, &pKeepAlive, static_cast<DWORD>(sizeof(pKeepAlive)), nullptr, 0, &nBytesReturned, nullptr, nullptr);
+	}
+}
 
 /**
  * @class CMainFrame
@@ -36,6 +129,7 @@ IntelliPort. If not, see <http://www.opensource.org/licenses/gpl-3.0.html>*/
  * - Ribbon bar and status bar UI elements
  * - Serial port and network socket connections
  * - Background threads for data reception
+ * - Automatic recovery of the connection (USB serial adapter plugged back in, network back up)
  * - Ring buffer for asynchronous data handling
  * - Caption bar for displaying notifications
  * 
@@ -68,6 +162,8 @@ BEGIN_MESSAGE_MAP(CMainFrame, CFrameWndEx)
 	ON_COMMAND(ID_OPEN_SERIAL_PORT, &CMainFrame::OnOpenSerialPort)
 	ON_COMMAND(ID_CLOSE_SERIAL_PORT, &CMainFrame::OnCloseSerialPort)
 	ON_COMMAND(ID_SEND_RECEIVE, &CMainFrame::OnSendReceive)
+	ON_MESSAGE(MSG_CONNECTION_LOST, &CMainFrame::OnConnectionLost)
+	ON_MESSAGE(MSG_CONNECTION_RESTORED, &CMainFrame::OnConnectionRestored)
 	ON_UPDATE_COMMAND_UI(ID_CONFIG_SERIAL_PORT, &CMainFrame::OnUpdateConfigureSerialPort)
 	ON_UPDATE_COMMAND_UI(ID_OPEN_SERIAL_PORT, &CMainFrame::OnUpdateOpenSerialPort)
 	ON_UPDATE_COMMAND_UI(ID_CLOSE_SERIAL_PORT, &CMainFrame::OnUpdateCloseSerialPort)
@@ -108,6 +204,7 @@ CMainFrame::CMainFrame()
 	
 	// Initialize threading variables
 	m_nThreadRunning = false;
+	m_bReconnecting = false;
 	m_hSerialPortThread = nullptr;
 	m_hSocketThread = nullptr;
 	m_nSerialPortThreadID = 0;
@@ -295,7 +392,8 @@ void CMainFrame::OnDestroy()
  * Called every 10 milliseconds to:
  * - Check the ring buffer for incoming data from serial port or socket
  * - Convert UTF-8 data to Unicode and display in the edit view
- * - Auto-hide the caption bar after 10 seconds of display
+ * - Auto-hide the caption bar after 10 seconds of display (not while a lost connection is
+ *   being restored)
  * 
  * The ring buffer is accessed with mutex locking to ensure thread safety
  * between the UI thread and background reading threads.
@@ -309,8 +407,8 @@ void CMainFrame::OnTimer(UINT_PTR nIDEvent)
 		// Calculate how long the caption bar has been visible
 		CTime pDateTime = CTime::GetCurrentTime();
 		CTimeSpan pTimeSpan = pDateTime - m_pCurrentDateTime;
-		// Auto-hide caption bar after 10 seconds
-		if ((pTimeSpan.GetTotalSeconds() >= 10) && (m_wndCaptionBar.IsPaneVisible()))
+		// Auto-hide caption bar after 10 seconds (but not while a lost connection is being restored)
+		if ((pTimeSpan.GetTotalSeconds() >= 10) && (m_wndCaptionBar.IsPaneVisible()) && !m_bReconnecting)
 		{
 			HideMessageBar();
 		}
@@ -445,6 +543,44 @@ bool CMainFrame::AddText(CString strText)
 	pEdit.SetSel(-1, 0);
 
 	return true;
+}
+
+/**
+ * @brief Builds the caption bar message that describes the configured connection.
+ * 
+ * Serial port: the format string receives the port name.
+ * TCP/UDP socket: the format string receives the type, the IP address and the port number
+ * (the server address for TCP, the local address for UDP).
+ * 
+ * @param nSerialPortFormatID Resource ID of the format string used for a serial port.
+ * @param nSocketFormatID Resource ID of the format string used for a TCP/UDP socket.
+ * @return The formatted message, empty if no connection type is configured.
+ */
+CString CMainFrame::GetConnectionMessage(UINT nSerialPortFormatID, UINT nSocketFormatID) const
+{
+	CString strFormat, strMessage;
+	switch (theApp.m_nConnection)
+	{
+		case 0: // Serial Port
+		{
+			VERIFY(strFormat.LoadString(nSerialPortFormatID));
+			strMessage.Format(strFormat, static_cast<LPCWSTR>(theApp.m_strSerialName));
+			break;
+		}
+		case 1: // TCP Socket
+		{
+			VERIFY(strFormat.LoadString(nSocketFormatID));
+			strMessage.Format(strFormat, _T("TCP"), static_cast<LPCWSTR>(theApp.m_strServerIP), theApp.m_nServerPort);
+			break;
+		}
+		case 2: // UDP Socket
+		{
+			VERIFY(strFormat.LoadString(nSocketFormatID));
+			strMessage.Format(strFormat, _T("UDP"), static_cast<LPCWSTR>(theApp.m_strClientIP), theApp.m_nClientPort);
+			break;
+		}
+	}
+	return strMessage;
 }
 
 // CMainFrame diagnostics
@@ -597,68 +733,47 @@ void CMainFrame::OnConfigureSerialPort()
  * 
  * Displays success/error messages in the caption bar.
  * Handles CSerialException and CWSocketException errors gracefully.
+ * 
+ * Once the connection is up, its background thread keeps it up: if the USB serial adapter is
+ * unplugged or the network connection drops, the thread restores the connection as soon as the
+ * adapter is plugged back in or the peer is reachable again. OnCloseSerialPort() ends it.
+ * A failure to open the connection in the first place is reported and not retried.
  */
 void CMainFrame::OnOpenSerialPort()
 {
 	try
 	{
-		CString strFormat, strMessage;
+		bool bOpened = false;
 		switch (theApp.m_nConnection)
 		{
 			case 0: // Serial Port Connection
 			{
-				// Windows requires \\.\COMx format for COM ports >= 10
-				CString strFullPortName;
-				strFullPortName.Format(_T("\\\\.\\%s"), static_cast<LPCWSTR>(theApp.m_strSerialName));
-
 				// Open the serial port with all configured parameters
-				// FALSE = non-overlapped (synchronous) mode
-				m_pSerialPort.Open(
-					strFullPortName,
-					theApp.m_nBaudRate,                             // Baud rate (e.g., 9600, 115200)
-					(CSerialPort::Parity) theApp.m_nParity,         // Parity (None, Odd, Even)
-					(BYTE)theApp.m_nDataBits,                       // Data bits (7 or 8)
-					(CSerialPort::StopBits) theApp.m_nStopBits,     // Stop bits (1, 1.5, or 2)
-					(CSerialPort::FlowControl) theApp.m_nFlowControl, // Flow control
-					FALSE);
-
-				if (m_pSerialPort.IsOpen())
+				const DWORD nError = OpenConfiguredSerialPort(m_pSerialPort);
+				if (nError != ERROR_SUCCESS)
 				{
-					// Set flag to keep thread running
-					m_nThreadRunning = true;
-					// Create background thread to read incoming data
-					m_hSerialPortThread = CreateThread(nullptr, 0, SerialPortThreadFunc, this, 0, &m_nSerialPortThreadID);
-
-					// Show success message in caption bar
-					VERIFY(strFormat.LoadString(IDS_SERIAL_PORT_OPENED));
-					strMessage.Format(strFormat, static_cast<LPCWSTR>(theApp.m_strSerialName));
-					SetCaptionBarText(strMessage);
+					// Port not available, access denied, etc.
+					CSerialPort::ThrowSerialException(nError);
 				}
+				bOpened = m_pSerialPort.IsOpen();
 				break;
 			}
 			case 1: // TCP Socket Connection
 			case 2: // UDP Socket Connection
 			{
-				// Get configured IP addresses and port numbers
-				CString strServerIP = theApp.m_strServerIP;
-				UINT nServerPort = theApp.m_nServerPort;
-				CString strClientIP = theApp.m_strClientIP;
-				UINT nClientPort = theApp.m_nClientPort;
-
 				if (theApp.m_nConnection == 1) // TCP Socket
 				{
 					if (theApp.m_nSocketType == 1) // TCP Client
 					{
 						// Connect to remote TCP server
-						m_pSocket.CreateAndConnect(strServerIP, nServerPort);
+						m_pSocket.CreateAndConnect(theApp.m_strServerIP, theApp.m_nServerPort);
+						EnableKeepAlive(m_pSocket);
 					}
 					else // TCP Server
 					{
-						// Set up TCP server to accept incoming connections
-						// Bind to specified local IP address and port
-						m_pSocket.SetBindAddress(strClientIP);
-						// Create socket with SOCK_STREAM (TCP) type
-						m_pSocket.CreateAndBind(nClientPort, SOCK_STREAM, AF_INET);
+						// Set up TCP server to accept incoming connections:
+						// bind to specified local IP address and port, then listen (backlog = 5)
+						CreateTcpListener(m_pSocket);
 
 						// Display "waiting for connection" dialog
 						m_dlgIncoming.ShowWindow(SW_SHOW);
@@ -666,41 +781,40 @@ void CMainFrame::OnOpenSerialPort()
 						m_dlgIncoming.Invalidate();
 						m_dlgIncoming.UpdateWindow();
 
-						// Listen for incoming connections (backlog = 5)
-						m_pSocket.Listen();
 						// Block until a client connects (stores in m_pIncomming)
 						m_pSocket.Accept(m_pIncomming);
 						// Hide the waiting dialog
 						m_dlgIncoming.ShowWindow(SW_HIDE);
+						EnableKeepAlive(m_pIncomming);
 					}
 				}
 				else // UDP Socket
 				{
-					// Create UDP socket for bidirectional communication
-					// Bind to local address/port
-					m_pSocket.SetBindAddress(strClientIP);
-					// Create socket with SOCK_DGRAM (UDP) type
-					m_pSocket.CreateAndBind(nClientPort, SOCK_DGRAM, AF_INET);
-
-					// For UDP, use client IP/port for display
-					strServerIP = strClientIP;
-					nServerPort = nClientPort;
+					// Create UDP socket for bidirectional communication, bound to local address/port
+					CreateUdpSocket(m_pSocket);
 				}
-
-				if (m_pSocket.IsCreated())
-				{
-					// Set flag to keep thread running
-					m_nThreadRunning = true;
-					// Create background thread to read incoming data
-					m_hSocketThread = CreateThread(nullptr, 0, SocketThreadFunc, this, 0, &m_nSocketTreadID);
-
-					// Show success message in caption bar
-					VERIFY(strFormat.LoadString(IDS_SOCKET_CREATED));
-					strMessage.Format(strFormat, ((theApp.m_nConnection == 1) ? _T("TCP") : _T("UDP")), static_cast<LPCWSTR>(strServerIP), nServerPort);
-					SetCaptionBarText(strMessage);
-				}
+				bOpened = m_pSocket.IsCreated();
 				break;
 			}
+		}
+
+		if (bOpened)
+		{
+			// Set flag to keep thread running
+			m_bReconnecting = false;
+			m_nThreadRunning = true;
+			// Create background thread to read incoming data, it restores the connection if it gets lost
+			if (theApp.m_nConnection == 0)
+			{
+				m_hSerialPortThread = CreateThread(nullptr, 0, SerialPortThreadFunc, this, 0, &m_nSerialPortThreadID);
+			}
+			else
+			{
+				m_hSocketThread = CreateThread(nullptr, 0, SocketThreadFunc, this, 0, &m_nSocketTreadID);
+			}
+
+			// Show success message in caption bar
+			SetCaptionBarText(GetConnectionMessage(IDS_SERIAL_PORT_OPENED, IDS_SOCKET_CREATED));
 		}
 	}
 	catch (CSerialException& pException)
@@ -721,6 +835,10 @@ void CMainFrame::OnOpenSerialPort()
 		pException->GetErrorMessage(lpszErrorMessage, nErrorLength);
 		TRACE(_T("%s\n"), lpszErrorMessage);
 		pException->Delete();
+		// Release what has been created so far and stop waiting for the client
+		m_pIncomming.Close();
+		m_pSocket.Close();
+		m_dlgIncoming.ShowWindow(SW_HIDE);
 		SetCaptionBarText(lpszErrorMessage);
 		m_nThreadRunning = false;
 	}
@@ -730,7 +848,8 @@ void CMainFrame::OnOpenSerialPort()
  * @brief Closes the active connection (serial port or socket).
  * 
  * Performs graceful shutdown of the connection:
- * - Sets m_nThreadRunning to false to signal thread termination
+ * - Sets m_nThreadRunning to false to signal thread termination, which also gives up
+ *   restoring a connection that has been lost
  * - Waits for all background threads to complete (INFINITE timeout)
  * - Closes serial port or socket resources
  * - Displays confirmation message in caption bar
@@ -740,89 +859,45 @@ void CMainFrame::OnOpenSerialPort()
  */
 void CMainFrame::OnCloseSerialPort()
 {
-	// Signal threads to stop running
-	if (m_nThreadRunning)
+	// Signal threads to stop running - threads will check this and exit
+	m_nThreadRunning = false;
+	DWORD nThreadCount = 0;
+	HANDLE hThreadArray[2] = { nullptr, nullptr };
+
+	// Build array of active thread handles
+	if (m_hSerialPortThread != nullptr)
 	{
-		// Set flag to false - threads will check this and exit
-		m_nThreadRunning = false;
-		DWORD nThreadCount = 0;
-		HANDLE hThreadArray[2] = { 0, 0 };
-
-		// Build array of active thread handles
-		if (m_hSerialPortThread != nullptr)
-		{
-			hThreadArray[nThreadCount++] = m_hSerialPortThread;
-		}
-		if (m_hSocketThread != nullptr)
-		{
-			hThreadArray[nThreadCount++] = m_hSocketThread;
-		}
-
-		// Wait for all threads to finish (blocking call)
-		// TRUE = wait for ALL threads, INFINITE = no timeout
-		if (nThreadCount > 0)
-		{
-			WaitForMultipleObjects(nThreadCount, hThreadArray, TRUE, INFINITE);
-		}
+		hThreadArray[nThreadCount++] = m_hSerialPortThread;
+	}
+	if (m_hSocketThread != nullptr)
+	{
+		hThreadArray[nThreadCount++] = m_hSocketThread;
 	}
 
-	try
+	// Wait for all threads to finish (blocking call)
+	// TRUE = wait for ALL threads, INFINITE = no timeout
+	if (nThreadCount > 0)
 	{
-		CString strFormat, strMessage;
-		switch (theApp.m_nConnection)
+		WaitForMultipleObjects(nThreadCount, hThreadArray, TRUE, INFINITE);
+		for (DWORD nThread = 0; nThread < nThreadCount; ++nThread)
 		{
-			case 0: // Serial Port
-			{
-				if (!m_pSerialPort.IsOpen())
-				{
-					VERIFY(strFormat.LoadString(IDS_SERIAL_PORT_CLOSED));
-					strMessage.Format(strFormat, static_cast<LPCWSTR>(theApp.m_strSerialName));
-					SetCaptionBarText(strMessage);
-				}
-				break;
-			}
-			case 1: // TCP Socket
-			case 2: // UDP Socket
-			{
-				CString strServerIP = theApp.m_strServerIP;
-				UINT nServerPort = theApp.m_nServerPort;
-				CString strClientIP = theApp.m_strClientIP;
-				UINT nClientPort = theApp.m_nClientPort;
-
-				if (!m_pSocket.IsCreated())
-				{
-					if (theApp.m_nConnection == 2) // UDP Socket
-					{
-						strServerIP = strClientIP;
-						nServerPort = nClientPort;
-					}
-
-					VERIFY(strFormat.LoadString(IDS_SOCKET_CLOSED));
-					strMessage.Format(strFormat, ((theApp.m_nConnection == 1) ? _T("TCP") : _T("UDP")), static_cast<LPCWSTR>(strServerIP), nServerPort);
-					SetCaptionBarText(strMessage);
-				}
-				break;
-			}
+			CloseHandle(hThreadArray[nThread]);
 		}
 	}
-	catch (CSerialException& pException)
+	m_hSerialPortThread = nullptr;
+	m_hSocketThread = nullptr;
+	m_bReconnecting = false;
+
+	// No thread uses the connection any more, release it
+	m_pSerialPort.Close();
+	m_pIncomming.Close();
+	m_pSocket.Close();
+
+	// Show confirmation message in caption bar
+	const CString strMessage = GetConnectionMessage(IDS_SERIAL_PORT_CLOSED, IDS_SOCKET_CLOSED);
+	if (!strMessage.IsEmpty())
 	{
-		const int nErrorLength = 0x100;
-		TCHAR lpszErrorMessage[nErrorLength] = { 0, };
-		pException.GetErrorMessage2(lpszErrorMessage, nErrorLength);
-		TRACE(_T("%s\n"), lpszErrorMessage);
-		SetCaptionBarText(lpszErrorMessage);
-		m_nThreadRunning = false;
-	}
-	catch (CWSocketException* pException)
-	{
-		const int nErrorLength = 0x100;
-		TCHAR lpszErrorMessage[nErrorLength] = { 0, };
-		pException->GetErrorMessage(lpszErrorMessage, nErrorLength);
-		TRACE(_T("%s\n"), lpszErrorMessage);
-		pException->Delete();
-		SetCaptionBarText(lpszErrorMessage);
-		m_nThreadRunning = false;
+		SetCaptionBarText(strMessage);
 	}
 }
 
@@ -840,6 +915,7 @@ void CMainFrame::OnCloseSerialPort()
  * Uses mutex locking to prevent conflicts with reading thread.
  * Plays a beep sound on success or error.
  * Displays error messages in caption bar if transmission fails.
+ * Nothing is sent while a lost connection is being restored (error beep).
  */
 void CMainFrame::OnSendReceive()
 {
@@ -860,28 +936,33 @@ void CMainFrame::OnSendReceive()
 			{
 				case 0: // Serial Port
 				{
-					// Lock mutex to prevent conflicts with reading thread
-					m_pMutualAccess.lock();
-					try
+					bool bConnected = false;
 					{
-						// Write data to serial port
-						m_pSerialPort.Write(pBuffer.GetBuffer(nLength), nLength);
-						pBuffer.ReleaseBuffer();
+						// Lock mutex to prevent conflicts with reading thread
+						std::lock_guard<std::mutex> pLock(m_pMutualAccess);
+						// The port is not usable while a lost connection is being restored
+						bConnected = (m_nThreadRunning && !m_bReconnecting);
+						if (bConnected)
+						{
+							try
+							{
+								// Write data to serial port
+								m_pSerialPort.Write(pBuffer.GetBuffer(nLength), nLength);
+								pBuffer.ReleaseBuffer();
+							}
+							catch (CSerialException& pException)
+							{
+								const int nErrorLength = 0x100;
+								TCHAR lpszErrorMessage[nErrorLength] = { 0, };
+								pException.GetErrorMessage2(lpszErrorMessage, nErrorLength);
+								TRACE(_T("%s\n"), lpszErrorMessage);
+								SetCaptionBarText(lpszErrorMessage);
+								MessageBeep(MB_ICONERROR);
+							}
+						}
 					}
-					catch (CSerialException& pException)
-					{
-						const int nErrorLength = 0x100;
-						TCHAR lpszErrorMessage[nErrorLength] = { 0, };
-						pException.GetErrorMessage2(lpszErrorMessage, nErrorLength);
-						TRACE(_T("%s\n"), lpszErrorMessage);
-						SetCaptionBarText(lpszErrorMessage);
-						m_nThreadRunning = false;
-						MessageBeep(MB_ICONERROR);
-					}
-					// Release mutex lock
-					m_pMutualAccess.unlock();
-					// Play success sound
-					MessageBeep(MB_OK);
+					// Play success sound (error sound if there is no connection to send through)
+					MessageBeep(bConnected ? MB_OK : MB_ICONERROR);
 					break;
 				}
 				case 1: // TCP Socket
@@ -889,69 +970,33 @@ void CMainFrame::OnSendReceive()
 				{
 					CString strServerIP = theApp.m_strServerIP;
 					const UINT nServerPort = theApp.m_nServerPort;
+					// The TCP server talks to the accepted client, everything else uses the main socket
+					CWSocket& pSocket = ((theApp.m_nConnection == 1) && (theApp.m_nSocketType != 1)) ? m_pIncomming : m_pSocket;
 
-					if (theApp.m_nConnection == 1) // TCP Socket
+					bool bConnected = false;
+					bool bWritable = false;
 					{
-						if (theApp.m_nSocketType == 1) // TCP Client
+						// Lock mutex to prevent conflicts with reading thread
+						std::lock_guard<std::mutex> pLock(m_pMutualAccess);
+						// The socket is not usable while a lost connection is being restored
+						bConnected = (m_nThreadRunning && !m_bReconnecting);
+						if (bConnected)
 						{
-							if (m_pSocket.IsWritable(1000))
-							{
-								m_pMutualAccess.lock();
-								try
-								{
-									m_pSocket.Send(pBuffer.GetBuffer(nLength), nLength, 0);
-									pBuffer.ReleaseBuffer();
-								}
-								catch (CWSocketException* pException)
-								{
-									const int nErrorLength = 0x100;
-									TCHAR lpszErrorMessage[nErrorLength] = { 0, };
-									pException->GetErrorMessage(lpszErrorMessage, nErrorLength);
-									TRACE(_T("%s\n"), lpszErrorMessage);
-									pException->Delete();
-									SetCaptionBarText(lpszErrorMessage);
-									m_nThreadRunning = false;
-									MessageBeep(MB_ICONERROR);
-								}
-								m_pMutualAccess.unlock();
-								MessageBeep(MB_OK);
-							}
-						}
-						else // TCP Server
-						{
-							if (m_pIncomming.IsWritable(1000))
-							{
-								m_pMutualAccess.lock();
-								try
-								{
-									m_pIncomming.Send(pBuffer.GetBuffer(nLength), nLength, 0);
-									pBuffer.ReleaseBuffer();
-								}
-								catch (CWSocketException* pException)
-								{
-									const int nErrorLength = 0x100;
-									TCHAR lpszErrorMessage[nErrorLength] = { 0, };
-									pException->GetErrorMessage(lpszErrorMessage, nErrorLength);
-									TRACE(_T("%s\n"), lpszErrorMessage);
-									pException->Delete();
-									SetCaptionBarText(lpszErrorMessage);
-									m_nThreadRunning = false;
-									MessageBeep(MB_ICONERROR);
-								}
-								m_pMutualAccess.unlock();
-								MessageBeep(MB_OK);
-							}
-						}
-					}
-					else // UDP Socket
-					{
-						if (m_pSocket.IsWritable(1000))
-						{
-							m_pMutualAccess.lock();
 							try
 							{
-								m_pSocket.SendTo(pBuffer.GetBuffer(nLength), nLength, nServerPort, strServerIP, 0);
-								pBuffer.ReleaseBuffer();
+								bWritable = pSocket.IsWritable(1000);
+								if (bWritable)
+								{
+									if (theApp.m_nConnection == 1) // TCP Socket
+									{
+										pSocket.Send(pBuffer.GetBuffer(nLength), nLength, 0);
+									}
+									else // UDP Socket
+									{
+										pSocket.SendTo(pBuffer.GetBuffer(nLength), nLength, nServerPort, strServerIP, 0);
+									}
+									pBuffer.ReleaseBuffer();
+								}
 							}
 							catch (CWSocketException* pException)
 							{
@@ -961,18 +1006,62 @@ void CMainFrame::OnSendReceive()
 								TRACE(_T("%s\n"), lpszErrorMessage);
 								pException->Delete();
 								SetCaptionBarText(lpszErrorMessage);
-								m_nThreadRunning = false;
 								MessageBeep(MB_ICONERROR);
 							}
-							m_pMutualAccess.unlock();
-							MessageBeep(MB_OK);
 						}
+					}
+					if (!bConnected)
+					{
+						// There is no connection to send through
+						MessageBeep(MB_ICONERROR);
+					}
+					else if (bWritable)
+					{
+						MessageBeep(MB_OK);
 					}
 					break;
 				}
 			}
 		}
 	}
+}
+
+/**
+ * @brief Handles the notification that the connection has been lost.
+ * 
+ * Posted (MSG_CONNECTION_LOST) by the connection thread when the USB serial adapter
+ * is unplugged or the network connection drops. The thread keeps trying to restore the
+ * connection, so the message stays visible until the connection is back or closed.
+ * 
+ * @return Always 0.
+ */
+LRESULT CMainFrame::OnConnectionLost(WPARAM /*wParam*/, LPARAM /*lParam*/)
+{
+	// Ignore a late notification if the connection is no longer being restored
+	if (m_nThreadRunning && m_bReconnecting)
+	{
+		SetCaptionBarText(GetConnectionMessage(IDS_SERIAL_PORT_LOST, IDS_SOCKET_LOST));
+		MessageBeep(MB_ICONERROR);
+	}
+	return 0;
+}
+
+/**
+ * @brief Handles the notification that the connection has been restored.
+ * 
+ * Posted (MSG_CONNECTION_RESTORED) by the connection thread once the serial port has been
+ * opened again or the socket has been connected again.
+ * 
+ * @return Always 0.
+ */
+LRESULT CMainFrame::OnConnectionRestored(WPARAM /*wParam*/, LPARAM /*lParam*/)
+{
+	// Ignore a late notification if the connection has been lost again or closed in the meantime
+	if (m_nThreadRunning && !m_bReconnecting)
+	{
+		SetCaptionBarText(GetConnectionMessage(IDS_SERIAL_PORT_OPENED, IDS_SOCKET_CREATED));
+	}
+	return 0;
 }
 
 /**
@@ -985,7 +1074,7 @@ void CMainFrame::OnSendReceive()
  */
 void CMainFrame::OnUpdateConfigureSerialPort(CCmdUI* pCmdUI)
 {
-	pCmdUI->Enable(!m_pSerialPort.IsOpen() && !m_pSocket.IsCreated());
+	pCmdUI->Enable(!m_nThreadRunning && !m_pSerialPort.IsOpen() && !m_pSocket.IsCreated());
 }
 
 /**
@@ -998,33 +1087,34 @@ void CMainFrame::OnUpdateConfigureSerialPort(CCmdUI* pCmdUI)
  */
 void CMainFrame::OnUpdateOpenSerialPort(CCmdUI* pCmdUI)
 {
-	pCmdUI->Enable(!m_pSerialPort.IsOpen() && !m_pSocket.IsCreated());
+	pCmdUI->Enable(!m_nThreadRunning && !m_pSerialPort.IsOpen() && !m_pSocket.IsCreated());
 }
 
 /**
  * @brief Updates the UI state for the close connection command.
  * 
  * Enables the close menu item only when a connection is active.
- * Disabled when no connection exists.
+ * Disabled when no connection exists. Stays enabled while a lost connection is
+ * being restored, so that the user can give up on it.
  * 
  * @param pCmdUI Pointer to the CCmdUI object representing the menu item.
  */
 void CMainFrame::OnUpdateCloseSerialPort(CCmdUI* pCmdUI)
 {
-	pCmdUI->Enable(m_pSerialPort.IsOpen() || m_pSocket.IsCreated());
+	pCmdUI->Enable(m_nThreadRunning || m_pSerialPort.IsOpen() || m_pSocket.IsCreated());
 }
 
 /**
  * @brief Updates the UI state for the send/receive command.
  * 
- * Enables the send/receive menu item only when a connection is active.
- * Data can only be sent when connected.
+ * Enables the send/receive menu item only when the connection is up.
+ * Data can only be sent when connected, not while a lost connection is being restored.
  * 
  * @param pCmdUI Pointer to the CCmdUI object representing the menu item.
  */
 void CMainFrame::OnUpdateSendReceive(CCmdUI* pCmdUI)
 {
-	pCmdUI->Enable(m_pSerialPort.IsOpen() || m_pSocket.IsCreated());
+	pCmdUI->Enable(m_nThreadRunning && !m_bReconnecting);
 }
 
 /**
@@ -1034,12 +1124,16 @@ void CMainFrame::OnUpdateSendReceive(CCmdUI* pCmdUI)
  * - Checks serial port status to see if data is available (cbInQue)
  * - Reads available data into a local buffer (up to 4KB)
  * - Writes data to the ring buffer with mutex protection
- * - Handles CSerialException errors by displaying message and breaking loop
+ * - Handles CSerialException errors (e.g. the USB adapter has been unplugged): closes the
+ *   port, sets m_bReconnecting and notifies the main frame (MSG_CONNECTION_LOST)
  * 
- * Thread cleanup:
- * - Closes the serial port
- * - Sets m_nThreadRunning to false
- * - Nulls the thread handle
+ * While m_bReconnecting is set, the thread tries to open the port again once a second and
+ * notifies the main frame (MSG_CONNECTION_RESTORED) as soon as it succeeds.
+ * The thread never touches the user interface, because the UI thread may be waiting for it.
+ * 
+ * Thread exit:
+ * - The thread ends when OnCloseSerialPort() clears m_nThreadRunning
+ * - The port, the thread handle and the flags are released by OnCloseSerialPort()
  * 
  * @param pParam Pointer to the CMainFrame instance (cast from LPVOID).
  * @return Thread exit code (always 0).
@@ -1050,15 +1144,33 @@ DWORD WINAPI SerialPortThreadFunc(LPVOID pParam)
 	COMSTAT status = { 0, };
 	char pBuffer[0x1000] = { 0, }; // 4KB buffer for reading
 	// Cast parameter to CMainFrame pointer
-	CMainFrame* pMainFrame = (CMainFrame*) pParam;
+	CMainFrame* pMainFrame = static_cast<CMainFrame*>(pParam);
 	// Get references to shared resources
 	CRingBuffer& pRingBuffer = pMainFrame->m_pRingBuffer;
 	CSerialPort& pSerialPort = pMainFrame->m_pSerialPort;
 	std::mutex& pMutualAccess = pMainFrame->m_pMutualAccess;
+	const HWND hFrame = pMainFrame->GetSafeHwnd();
 
-	// Main reading loop - continues until thread is stopped
+	// Main loop - continues until the connection is closed by the user
 	while (pMainFrame->m_nThreadRunning)
 	{
+		if (pMainFrame->m_bReconnecting)
+		{
+			// The port is gone (e.g. USB adapter unplugged), open it again as soon as it is back
+			if (WaitWhileRunning(pMainFrame, RECONNECT_INTERVAL))
+			{
+				CSerialPort2 pNewPort;
+				if (OpenConfiguredSerialPort(pNewPort) == ERROR_SUCCESS)
+				{
+					std::lock_guard<std::mutex> pLock(pMutualAccess);
+					pSerialPort.Attach(pNewPort.Detach());
+					pMainFrame->m_bReconnecting = false;
+					NotifyFrame(hFrame, MSG_CONNECTION_RESTORED);
+				}
+			}
+			continue;
+		}
+
 		try
 		{
 			// Query serial port status to check for incoming data
@@ -1074,15 +1186,18 @@ DWORD WINAPI SerialPortThreadFunc(LPVOID pParam)
 		}
 		catch (CSerialException& pException)
 		{
-			// Handle errors and notify user
+			// The adapter has been unplugged or the port is no longer usable
 			const int nErrorLength = 0x100;
 			TCHAR lpszErrorMessage[nErrorLength] = { 0, };
 			pException.GetErrorMessage2(lpszErrorMessage, nErrorLength);
 			TRACE(_T("%s\n"), lpszErrorMessage);
-			pMainFrame->SetCaptionBarText(lpszErrorMessage);
-			MessageBeep(MB_ICONERROR);
-			// Break out of loop on error
-			break;
+
+			// Release the broken port, the loop above tries to open it again
+			std::lock_guard<std::mutex> pLock(pMutualAccess);
+			pSerialPort.Close();
+			pMainFrame->m_bReconnecting = true;
+			NotifyFrame(hFrame, MSG_CONNECTION_LOST);
+			continue;
 		}
 
 		// If data was read, write it to the ring buffer
@@ -1097,10 +1212,7 @@ DWORD WINAPI SerialPortThreadFunc(LPVOID pParam)
 		}
 	}
 
-	// Cleanup before thread exits
-	pSerialPort.Close();
-	pMainFrame->m_nThreadRunning = false;
-	pMainFrame->m_hSerialPortThread = nullptr;
+	// The port is released by OnCloseSerialPort() after this thread has returned
 	return 0;
 }
 
@@ -1122,12 +1234,19 @@ DWORD WINAPI SerialPortThreadFunc(LPVOID pParam)
  * - Receives datagram and source address
  * 
  * All received data is written to the ring buffer with mutex protection.
- * Handles CWSocketException errors by displaying message and breaking loop.
  * 
- * Thread cleanup:
- * - Closes all socket handles
- * - Sets m_nThreadRunning to false
- * - Nulls the thread handle
+ * A connection is lost when CWSocketException is thrown (reset, timeout, network down) or
+ * when the TCP peer closes it. The thread then closes the socket, sets m_bReconnecting and
+ * notifies the main frame (MSG_CONNECTION_LOST). Until the connection is back
+ * (MSG_CONNECTION_RESTORED) it keeps retrying once a second:
+ * - TCP Client: connects to the server again
+ * - TCP Server: listens and accepts the client again
+ * - UDP: binds the socket again
+ * The thread never touches the user interface, because the UI thread may be waiting for it.
+ * 
+ * Thread exit:
+ * - The thread ends when OnCloseSerialPort() clears m_nThreadRunning
+ * - The sockets, the thread handle and the flags are released by OnCloseSerialPort()
  * 
  * @param pParam Pointer to the CMainFrame instance (cast from LPVOID).
  * @return Thread exit code (always 0).
@@ -1137,45 +1256,106 @@ DWORD WINAPI SocketThreadFunc(LPVOID pParam)
 	int nLength = 0;
 	char pBuffer[0x1000] = { 0, }; // 4KB buffer for reading
 	// Cast parameter to CMainFrame pointer
-	CMainFrame* pMainFrame = (CMainFrame*) pParam;
+	CMainFrame* pMainFrame = static_cast<CMainFrame*>(pParam);
 	// Get references to shared resources
 	CRingBuffer& pRingBuffer = pMainFrame->m_pRingBuffer;
 	CWSocket& pSocket = pMainFrame->m_pSocket;
 	CWSocket& pIncomming = pMainFrame->m_pIncomming;
 	std::mutex& pMutualAccess = pMainFrame->m_pMutualAccess;
+	const HWND hFrame = pMainFrame->GetSafeHwnd();
 	// Cache connection type to avoid repeated global access
-	bool bIsTCP = (theApp.m_nConnection == 1);
-	bool bIsClient = (theApp.m_nSocketType == 1);
+	const bool bIsTCP = (theApp.m_nConnection == 1);
+	const bool bIsClient = (theApp.m_nSocketType == 1);
+	// The socket that carries the data: the accepted client in TCP server mode (pSocket only listens), pSocket otherwise
+	CWSocket& pLink = (bIsTCP && !bIsClient) ? pIncomming : pSocket;
 
 	// Variables for UDP source address
 	CString strServerIP = theApp.m_strServerIP;
 	UINT nServerPort = theApp.m_nServerPort;
 
-	// Main reading loop - continues until thread is stopped
+	// Takes over the socket of the restored connection and notifies the main frame
+	const auto restoreConnection = [&](CWSocket& pNewSocket)
+	{
+		std::lock_guard<std::mutex> pLock(pMutualAccess);
+		pLink.Attach(pNewSocket.Detach());
+		pMainFrame->m_bReconnecting = false;
+		NotifyFrame(hFrame, MSG_CONNECTION_RESTORED);
+	};
+
+	// Main loop - continues until the connection is closed by the user
 	while (pMainFrame->m_nThreadRunning)
 	{
+		if (pMainFrame->m_bReconnecting)
+		{
+			// The connection is lost, keep trying to restore it
+			try
+			{
+				if (bIsTCP && !bIsClient)
+				{
+					// TCP Server: the listening socket waits for the client to come back
+					if (!pSocket.IsCreated())
+					{
+						if (WaitWhileRunning(pMainFrame, RECONNECT_INTERVAL))
+						{
+							CreateTcpListener(pSocket);
+						}
+					}
+					else if (pSocket.IsReadible(RECONNECT_POLL_INTERVAL))
+					{
+						CWSocket pAccepted;
+						pSocket.Accept(pAccepted);
+						EnableKeepAlive(pAccepted);
+						restoreConnection(pAccepted);
+					}
+				}
+				else if (WaitWhileRunning(pMainFrame, RECONNECT_INTERVAL))
+				{
+					CWSocket pNewSocket;
+					if (bIsTCP)
+					{
+						// TCP Client: connect to the server again
+						pNewSocket.CreateAndConnect(theApp.m_strServerIP, theApp.m_nServerPort, RECONNECT_CONNECT_TIMEOUT, true);
+						EnableKeepAlive(pNewSocket);
+					}
+					else
+					{
+						// UDP: bind the socket again
+						CreateUdpSocket(pNewSocket);
+					}
+					restoreConnection(pNewSocket);
+				}
+			}
+			catch (CWSocketException* pException)
+			{
+				// The peer or the network is still unreachable, the next attempt follows
+				const int nErrorLength = 0x100;
+				TCHAR lpszErrorMessage[nErrorLength] = { 0, };
+				pException->GetErrorMessage(lpszErrorMessage, nErrorLength);
+				TRACE(_T("%s\n"), lpszErrorMessage);
+				pException->Delete();
+				if (bIsTCP && !bIsClient)
+				{
+					// Start over with a new listening socket
+					pSocket.Close();
+				}
+			}
+			continue;
+		}
+
+		// Read incoming data, a failure means that the connection is lost
+		bool bLost = false;
 		try
 		{
 			if (bIsTCP)
 			{
-				if (bIsClient)
+				// TCP: Read from server connection (client) or from accepted client connection (server)
+				// IsReadible checks if data is available (1 second timeout)
+				if (pLink.IsReadible(1000))
 				{
-					// TCP Client: Read from server connection
-					// IsReadible checks if data is available (1 second timeout)
-					if (pSocket.IsReadible(1000))
-					{
-						memset(pBuffer, 0, sizeof(pBuffer));
-						nLength = pSocket.Receive(pBuffer, sizeof(pBuffer), 0);
-					}
-				}
-				else
-				{
-					// TCP Server: Read from accepted client connection
-					if (pIncomming.IsReadible(1000))
-					{
-						memset(pBuffer, 0, sizeof(pBuffer));
-						nLength = pIncomming.Receive(pBuffer, sizeof(pBuffer), 0);
-					}
+					memset(pBuffer, 0, sizeof(pBuffer));
+					nLength = pLink.Receive(pBuffer, sizeof(pBuffer), 0);
+					// Nothing to read from a readable TCP socket: the peer has closed the connection
+					bLost = (nLength == 0);
 				}
 			}
 			else
@@ -1190,16 +1370,23 @@ DWORD WINAPI SocketThreadFunc(LPVOID pParam)
 		}
 		catch (CWSocketException* pException)
 		{
-			// Handle errors and notify user
+			// The connection has been reset or has timed out, or the network is down
 			const int nErrorLength = 0x100;
 			TCHAR lpszErrorMessage[nErrorLength] = { 0, };
 			pException->GetErrorMessage(lpszErrorMessage, nErrorLength);
 			TRACE(_T("%s\n"), lpszErrorMessage);
 			pException->Delete();
-			pMainFrame->SetCaptionBarText(lpszErrorMessage);
-			MessageBeep(MB_ICONERROR);
-			// Break out of loop on error
-			break;
+			bLost = true;
+		}
+
+		if (bLost)
+		{
+			// Release the broken connection, the loop above tries to restore it
+			std::lock_guard<std::mutex> pLock(pMutualAccess);
+			pLink.Close();
+			pMainFrame->m_bReconnecting = true;
+			NotifyFrame(hFrame, MSG_CONNECTION_LOST);
+			continue;
 		}
 
 		// If data was received, write it to the ring buffer
@@ -1214,11 +1401,7 @@ DWORD WINAPI SocketThreadFunc(LPVOID pParam)
 		}
 	}
 
-	// Cleanup before thread exits
-	pIncomming.Close();
-	pSocket.Close();
-	pMainFrame->m_nThreadRunning = false;
-	pMainFrame->m_hSocketThread = nullptr;
+	// The sockets are released by OnCloseSerialPort() after this thread has returned
 	return 0;
 }
 

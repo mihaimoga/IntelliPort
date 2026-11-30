@@ -59,8 +59,8 @@ The **Clipboard** menu features typical editing commands which any Windows user 
 The **HyperTerminal** menu features the application's most important functions:
 
 - **Configure**: allows either serial port or TCP/UDP socket configuration for _IntelliPort_.
-- **Connect**: creates the remote connection using the current configuration.
-- **Disconnect**: closes the remote connection.
+- **Connect**: creates the remote connection using the current configuration. Once connected, _IntelliPort_ reopens the connection by itself, once a second, whenever it is lost later, for example when a USB serial adapter is unplugged and plugged back in or when a network connection drops.
+- **Disconnect**: closes the remote connection and stops the attempts to reopen a lost one.
 - **Send Text**: sends text to remote connection.
 
 ## Roadmap
@@ -85,7 +85,6 @@ _Last reviewed: November 2026 (version 1.47 in development)._
 
 - **Terminal options**: choose the font and its size for the log (it is fixed to Consolas 10 pt today), and keep the choice together with the other saved settings.
 - **Richer sending**: a history of recently sent texts, a choice of line ending (none, CR, LF or CRLF) and sending the contents of a file, building on **Send Text**, which sends one text at a time today.
-- **Automatic reconnect**: reopen the connection after a USB serial adapter is unplugged and plugged back in, or after a network connection drops. Today a lost connection has to be opened again by hand with **Connect**.
 
 ### Under consideration (ideas, not yet committed)
 
