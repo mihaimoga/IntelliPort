@@ -77,7 +77,6 @@ _Last reviewed: November 2026 (version 1.47 in development)._
 ### Next (planned, next in line)
 
 - **Remember settings between sessions**: the serial port or TCP/UDP socket settings chosen in **Configure** are kept only while _IntelliPort_ is running, and every new start falls back to the defaults (no serial port configured, sockets set to 127.0.0.1 on port 8080). Saving them would let you reconnect in a couple of clicks.
-- **Lower CPU use on serial ports**: the serial reader checks the port status in a continuous loop. Waiting for communication events instead would let it sleep until data arrives, in line with the goal of using as little CPU power as possible.
 - **Responsive TCP server mode**: in TCP server mode _IntelliPort_ waits for a client inside a blocking call, so the window does not respond, and the wait cannot be cancelled, until a client connects. Moving the wait to a background thread would keep the interface responsive and let you cancel it.
 - **Logging options**: optional timestamps for received data, and a log that is written to a file as data arrives, so that long captures do not depend on saving by hand. Today the log lives in the window and is saved manually with **Save As**.
 

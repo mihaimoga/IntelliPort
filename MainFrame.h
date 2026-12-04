@@ -75,6 +75,8 @@ public:
 	std::atomic<bool> m_nThreadRunning;
 	// Set while the connection is lost and the thread keeps trying to restore it
 	std::atomic<bool> m_bReconnecting;
+	// Signaled to wake up the serial port thread, which sleeps until the port reports an event
+	ATL::CEvent m_pSerialPortStop;
 	HANDLE m_hSerialPortThread;
 	HANDLE m_hSocketThread;
 	DWORD m_nSerialPortThreadID;

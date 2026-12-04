@@ -107,7 +107,6 @@
 					<h3>Next <small class="text-body-secondary fw-normal">planned, next in line</small></h3>
 					<ul>
 						<li><strong>Remember settings between sessions</strong>: the serial port or TCP/UDP socket settings chosen in <strong>Configure</strong> are kept only while <em>IntelliPort</em> is running, and every new start falls back to the defaults (no serial port configured, sockets set to 127.0.0.1 on port 8080). Saving them would let you reconnect in a couple of clicks.</li>
-						<li><strong>Lower CPU use on serial ports</strong>: the serial reader checks the port status in a continuous loop. Waiting for communication events instead would let it sleep until data arrives, in line with the goal of using as little CPU power as possible.</li>
 						<li><strong>Responsive TCP server mode</strong>: in TCP server mode <em>IntelliPort</em> waits for a client inside a blocking call, so the window does not respond, and the wait cannot be cancelled, until a client connects. Moving the wait to a background thread would keep the interface responsive and let you cancel it.</li>
 						<li><strong>Logging options</strong>: optional timestamps for received data, and a log that is written to a file as data arrives, so that long captures do not depend on saving by hand. Today the log lives in the window and is saved manually with <strong>Save As</strong>.</li>
 					</ul>

@@ -42,6 +42,11 @@ namespace
 	// A TCP peer that stays silent for this long is probed, once per interval, until it answers
 	constexpr ULONG KEEPALIVE_IDLE_TIME = 10000;
 	constexpr ULONG KEEPALIVE_INTERVAL = 1000;
+	// The communication events a serial port reports to the thread that reads it: data has arrived, a line error, a break
+	constexpr DWORD SERIAL_EVENT_MASK = EV_RXCHAR | EV_ERR | EV_BREAK;
+	// A sleeping serial port thread still looks at the port this often, in case the driver does not
+	// complete its pending request when the USB serial adapter is unplugged
+	constexpr DWORD SERIAL_LIVENESS_INTERVAL = 1000;
 
 	// Sleeps for the requested time and returns false as soon as the connection has to be closed
 	bool WaitWhileRunning(const CMainFrame* pMainFrame, DWORD nMilliseconds)
@@ -63,6 +68,16 @@ namespace
 		}
 	}
 
+	// Creates a manual-reset event, throws CSerialException if the system cannot provide one
+	void CreateSerialEvent(ATL::CEvent& pEvent)
+	{
+		pEvent.Close();
+		if (!pEvent.Create(nullptr, TRUE, FALSE, nullptr))
+		{
+			CSerialPort::ThrowSerialException(::GetLastError());
+		}
+	}
+
 	// Opens the serial port with the configured parameters, returns ERROR_SUCCESS or the Windows error code
 	DWORD OpenConfiguredSerialPort(CSerialPort2& pSerialPort)
 	{
@@ -70,21 +85,74 @@ namespace
 		CString strFullPortName;
 		strFullPortName.Format(_T("\\\\.\\%s"), static_cast<LPCWSTR>(theApp.m_strSerialName));
 
-		// FALSE = non-overlapped (synchronous) mode
-		if (pSerialPort.Open(
+		// TRUE = overlapped (asynchronous) mode, so that waiting for incoming data does not block sending data
+		if (!pSerialPort.Open(
 			strFullPortName,
 			theApp.m_nBaudRate,                                                // Baud rate (e.g., 9600, 115200)
 			static_cast<CSerialPort2::Parity>(theApp.m_nParity),               // Parity (None, Odd, Even)
 			static_cast<BYTE>(theApp.m_nDataBits),                             // Data bits (7 or 8)
 			static_cast<CSerialPort2::StopBits>(theApp.m_nStopBits),           // Stop bits (1, 1.5, or 2)
 			static_cast<CSerialPort2::FlowControl>(theApp.m_nFlowControl),     // Flow control
-			FALSE))
+			TRUE))
 		{
-			return ERROR_SUCCESS;
+			const DWORD nError = ::GetLastError();
+			return (nError != ERROR_SUCCESS) ? nError : ERROR_GEN_FAILURE;
 		}
 
-		const DWORD nError = ::GetLastError();
-		return (nError != ERROR_SUCCESS) ? nError : ERROR_GEN_FAILURE;
+		// The port has to report the data that arrives, so that nobody needs to poll it
+		if (!pSerialPort.SetMask(SERIAL_EVENT_MASK))
+		{
+			const DWORD nError = ::GetLastError();
+			pSerialPort.Close();
+			return (nError != ERROR_SUCCESS) ? nError : ERROR_GEN_FAILURE;
+		}
+		return ERROR_SUCCESS;
+	}
+
+	// Reads data that is already waiting in the input queue of the overlapped serial port, returns the number of bytes read
+	DWORD ReadSerialPort(CSerialPort2& pSerialPort, void* pBuffer, DWORD nLength, OVERLAPPED& pRequest)
+	{
+		// The non-throwing interface is used, because a request that is still pending is not an error
+		if (!pSerialPort.Read(pBuffer, nLength, pRequest))
+		{
+			const DWORD nError = ::GetLastError();
+			if (nError != ERROR_IO_PENDING)
+			{
+				CSerialPort::ThrowSerialException(nError);
+			}
+		}
+
+		DWORD nBytesRead = 0;
+		if (!pSerialPort.GetOverlappedResult(pRequest, nBytesRead, TRUE))
+		{
+			CSerialPort::ThrowSerialException(::GetLastError());
+		}
+		return nBytesRead;
+	}
+
+	// Writes the data to the overlapped serial port and returns once it has been sent, throws CSerialException if that fails
+	void WriteSerialPort(CSerialPort2& pSerialPort, const void* pBuffer, DWORD nLength)
+	{
+		ATL::CEvent pSent;
+		CreateSerialEvent(pSent);
+		OVERLAPPED pRequest = { 0, };
+		pRequest.hEvent = pSent;
+
+		if (!pSerialPort.Write(pBuffer, nLength, pRequest))
+		{
+			const DWORD nError = ::GetLastError();
+			if (nError != ERROR_IO_PENDING)
+			{
+				CSerialPort::ThrowSerialException(nError);
+			}
+		}
+
+		// Sending takes as long as the baud rate (and the flow control) requires
+		DWORD nBytesWritten = 0;
+		if (!pSerialPort.GetOverlappedResult(pRequest, nBytesWritten, TRUE))
+		{
+			CSerialPort::ThrowSerialException(::GetLastError());
+		}
 	}
 
 	// Creates the socket that listens for the incoming TCP connections
@@ -719,7 +787,8 @@ void CMainFrame::OnConfigureSerialPort()
  * Creates and opens the appropriate connection type:
  * 
  * Serial Port (Connection Type 0):
- * - Opens the COM port with configured parameters
+ * - Opens the COM port with configured parameters, in overlapped mode: the background thread sleeps
+ *   until the port reports that data has arrived, and data can still be sent in the meantime
  * - Starts SerialPortThreadFunc in a background thread
  * 
  * TCP Socket (Connection Type 1):
@@ -748,6 +817,8 @@ void CMainFrame::OnOpenSerialPort()
 		{
 			case 0: // Serial Port Connection
 			{
+				// Wakes up the serial port thread, which sleeps until data arrives, when the port is closed
+				CreateSerialEvent(m_pSerialPortStop);
 				// Open the serial port with all configured parameters
 				const DWORD nError = OpenConfiguredSerialPort(m_pSerialPort);
 				if (nError != ERROR_SUCCESS)
@@ -850,6 +921,7 @@ void CMainFrame::OnOpenSerialPort()
  * Performs graceful shutdown of the connection:
  * - Sets m_nThreadRunning to false to signal thread termination, which also gives up
  *   restoring a connection that has been lost
+ * - Wakes up the serial port thread, which sleeps until the port reports data
  * - Waits for all background threads to complete (INFINITE timeout)
  * - Closes serial port or socket resources
  * - Displays confirmation message in caption bar
@@ -867,6 +939,8 @@ void CMainFrame::OnCloseSerialPort()
 	// Build array of active thread handles
 	if (m_hSerialPortThread != nullptr)
 	{
+		// The thread sleeps until the port reports data, wake it up so that it sees the request to stop
+		m_pSerialPortStop.Set();
 		hThreadArray[nThreadCount++] = m_hSerialPortThread;
 	}
 	if (m_hSocketThread != nullptr)
@@ -907,7 +981,7 @@ void CMainFrame::OnCloseSerialPort()
  * Shows a modal input dialog for the user to enter data to send:
  * - Converts Unicode input to UTF-8 for transmission
  * - Sends data through the appropriate connection type:
- *   * Serial Port: Uses CSerialPort::Write()
+ *   * Serial Port: Writes through an overlapped request and returns once the data has been sent
  *   * TCP Client: Uses CWSocket::Send()
  *   * TCP Server: Uses incoming socket Send()
  *   * UDP: Uses CWSocket::SendTo() with configured server address
@@ -946,8 +1020,8 @@ void CMainFrame::OnSendReceive()
 						{
 							try
 							{
-								// Write data to serial port
-								m_pSerialPort.Write(pBuffer.GetBuffer(nLength), nLength);
+								// Write data to serial port, returns once it has been sent
+								WriteSerialPort(m_pSerialPort, pBuffer.GetBuffer(nLength), static_cast<DWORD>(nLength));
 								pBuffer.ReleaseBuffer();
 							}
 							catch (CSerialException& pException)
@@ -1120,19 +1194,27 @@ void CMainFrame::OnUpdateSendReceive(CCmdUI* pCmdUI)
 /**
  * @brief Background thread function for reading data from the serial port.
  * 
- * Runs continuously while m_nThreadRunning is true:
+ * Runs while m_nThreadRunning is true, but sleeps instead of polling the port:
+ * - The port reports the communication events that matter here: data has arrived, a line error
+ *   or a break (SERIAL_EVENT_MASK)
+ * - A WaitCommEvent request is issued before the thread looks at the port, so that data that
+ *   arrives afterwards wakes the thread up instead of being missed
  * - Checks serial port status to see if data is available (cbInQue)
  * - Reads available data into a local buffer (up to 4KB)
+ * - If there is nothing to read, sleeps until the request completes, the connection is closed
+ *   (m_pSerialPortStop) or a second has passed. The port is then checked again, in case the
+ *   driver does not complete the request when the USB adapter is unplugged
  * - Writes data to the ring buffer with mutex protection
- * - Handles CSerialException errors (e.g. the USB adapter has been unplugged): closes the
- *   port, sets m_bReconnecting and notifies the main frame (MSG_CONNECTION_LOST)
+ * - Handles CSerialException errors (e.g. the USB adapter has been unplugged): cancels the pending
+ *   request, closes the port, sets m_bReconnecting and notifies the main frame (MSG_CONNECTION_LOST)
  * 
  * While m_bReconnecting is set, the thread tries to open the port again once a second and
  * notifies the main frame (MSG_CONNECTION_RESTORED) as soon as it succeeds.
  * The thread never touches the user interface, because the UI thread may be waiting for it.
  * 
  * Thread exit:
- * - The thread ends when OnCloseSerialPort() clears m_nThreadRunning
+ * - The thread ends when OnCloseSerialPort() clears m_nThreadRunning and wakes it up
+ * - The pending request is cancelled before the thread returns
  * - The port, the thread handle and the flags are released by OnCloseSerialPort()
  * 
  * @param pParam Pointer to the CMainFrame instance (cast from LPVOID).
@@ -1141,15 +1223,38 @@ void CMainFrame::OnUpdateSendReceive(CCmdUI* pCmdUI)
 DWORD WINAPI SerialPortThreadFunc(LPVOID pParam)
 {
 	int nLength = 0;
-	COMSTAT status = { 0, };
 	char pBuffer[0x1000] = { 0, }; // 4KB buffer for reading
 	// Cast parameter to CMainFrame pointer
 	CMainFrame* pMainFrame = static_cast<CMainFrame*>(pParam);
 	// Get references to shared resources
 	CRingBuffer& pRingBuffer = pMainFrame->m_pRingBuffer;
-	CSerialPort& pSerialPort = pMainFrame->m_pSerialPort;
+	// The non-throwing interface is used, because a request that is still pending is not an error
+	CSerialPort2& pSerialPort = pMainFrame->m_pSerialPort;
 	std::mutex& pMutualAccess = pMainFrame->m_pMutualAccess;
 	const HWND hFrame = pMainFrame->GetSafeHwnd();
+	// Set by OnCloseSerialPort() to wake the thread up
+	const HANDLE hStop = pMainFrame->m_pSerialPortStop;
+
+	// The request that waits for a communication event stays pending while the thread sleeps,
+	// the system keeps using these variables until it has completed
+	ATL::CEvent pWaitDone;
+	ATL::CEvent pReadDone;
+	OVERLAPPED pWaitRequest = { 0, };
+	OVERLAPPED pReadRequest = { 0, };
+	DWORD nEvents = 0;
+	bool bWaiting = false;
+
+	// Cancels the pending request and waits until the system is done with it
+	const auto cancelWait = [&]()
+	{
+		if (bWaiting)
+		{
+			DWORD nTransferred = 0;
+			pSerialPort.CancelIoEx(&pWaitRequest);
+			pSerialPort.GetOverlappedResult(pWaitRequest, nTransferred, TRUE);
+			bWaiting = false;
+		}
+	};
 
 	// Main loop - continues until the connection is closed by the user
 	while (pMainFrame->m_nThreadRunning)
@@ -1173,15 +1278,68 @@ DWORD WINAPI SerialPortThreadFunc(LPVOID pParam)
 
 		try
 		{
+			// Created here and not before the loop, so that a failure is handled like any other failure of the port
+			if (pWaitRequest.hEvent == nullptr)
+			{
+				CreateSerialEvent(pWaitDone);
+				CreateSerialEvent(pReadDone);
+				pWaitRequest.hEvent = pWaitDone;
+				pReadRequest.hEvent = pReadDone;
+			}
+
+			// Ask the port to report the next event before looking at it, so that data that arrives later is not missed
+			if (!bWaiting)
+			{
+				nEvents = 0;
+				// FALSE = the request is pending, unless it failed. Otherwise an event has already occurred
+				if (!pSerialPort.WaitEvent(nEvents, pWaitRequest))
+				{
+					const DWORD nError = ::GetLastError();
+					if (nError != ERROR_IO_PENDING)
+					{
+						CSerialPort::ThrowSerialException(nError);
+					}
+					bWaiting = true;
+				}
+			}
+
 			// Query serial port status to check for incoming data
-			memset(&status, 0, sizeof(status));
-			pSerialPort.GetStatus(status);
+			COMSTAT status = { 0, };
+			if (!pSerialPort.GetStatus(status))
+			{
+				CSerialPort::ThrowSerialException(::GetLastError());
+			}
 			// cbInQue = number of bytes in input buffer
 			if (status.cbInQue > 0)
 			{
-				// Read available data from serial port
-				memset(pBuffer, 0, sizeof(pBuffer));
-				nLength = pSerialPort.Read(pBuffer, sizeof(pBuffer));
+				// Read the available data from serial port (up to the size of the buffer), it is there already so the read does not wait
+				const DWORD nAvailable = (status.cbInQue < sizeof(pBuffer)) ? status.cbInQue : static_cast<DWORD>(sizeof(pBuffer));
+				nLength = static_cast<int>(ReadSerialPort(pSerialPort, pBuffer, nAvailable, pReadRequest));
+			}
+			else if (bWaiting)
+			{
+				// Nothing to read, sleep until the port reports an event, the connection is closed or it is time to look at the port again
+				const HANDLE hSleepEvents[] = { pWaitDone, hStop };
+				const DWORD nWakeUp = ::WaitForMultipleObjects(static_cast<DWORD>(_countof(hSleepEvents)), hSleepEvents, FALSE, SERIAL_LIVENESS_INTERVAL);
+				if (nWakeUp == WAIT_OBJECT_0)
+				{
+					// The request has completed, the next pass issues a new one
+					DWORD nTransferred = 0;
+					bWaiting = false;
+					if (!pSerialPort.GetOverlappedResult(pWaitRequest, nTransferred, FALSE))
+					{
+						CSerialPort::ThrowSerialException(::GetLastError());
+					}
+				}
+				else if (nWakeUp == (WAIT_OBJECT_0 + 1))
+				{
+					// The connection is being closed
+					break;
+				}
+				else if (nWakeUp != WAIT_TIMEOUT)
+				{
+					CSerialPort::ThrowSerialException(::GetLastError());
+				}
 			}
 		}
 		catch (CSerialException& pException)
@@ -1192,6 +1350,8 @@ DWORD WINAPI SerialPortThreadFunc(LPVOID pParam)
 			pException.GetErrorMessage2(lpszErrorMessage, nErrorLength);
 			TRACE(_T("%s\n"), lpszErrorMessage);
 
+			// The request must be finished before the port is released
+			cancelWait();
 			// Release the broken port, the loop above tries to open it again
 			std::lock_guard<std::mutex> pLock(pMutualAccess);
 			pSerialPort.Close();
@@ -1212,6 +1372,8 @@ DWORD WINAPI SerialPortThreadFunc(LPVOID pParam)
 		}
 	}
 
+	// The request must be finished before its variables go out of scope
+	cancelWait();
 	// The port is released by OnCloseSerialPort() after this thread has returned
 	return 0;
 }
