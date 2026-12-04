@@ -578,6 +578,35 @@ bool CMainFrame::HideMessageBar()
 }
 
 /**
+ * @brief Displays the "waiting for connection" dialog.
+ * 
+ * Shown while a TCP server waits for its first client. The dialog is modeless, so the main
+ * window keeps responding, and its Cancel button closes the connection (see CIncomingDlg).
+ * OnConnectionRestored() and OnCloseSerialPort() hide it.
+ */
+void CMainFrame::ShowIncomingDialog()
+{
+	m_dlgIncoming.ShowWindow(SW_SHOW);
+	m_dlgIncoming.CenterWindow(this);
+	m_dlgIncoming.Invalidate();
+	m_dlgIncoming.UpdateWindow();
+}
+
+/**
+ * @brief Hides the "waiting for connection" dialog.
+ * 
+ * Does nothing if the dialog is not displayed, or does not exist any more: the destructor
+ * closes the connection after the window, and the dialog it owns, have been destroyed.
+ */
+void CMainFrame::HideIncomingDialog()
+{
+	if (m_dlgIncoming.GetSafeHwnd() != nullptr)
+	{
+		m_dlgIncoming.ShowWindow(SW_HIDE);
+	}
+}
+
+/**
  * @brief Adds text to the active view's edit control.
  * 
  * Appends text to the end of the edit control with proper line ending normalization:
@@ -793,14 +822,17 @@ void CMainFrame::OnConfigureSerialPort()
  * 
  * TCP Socket (Connection Type 1):
  * - Client mode: Connects to the configured server
- * - Server mode: Binds, listens, and accepts incoming connection
+ * - Server mode: Binds and listens, then returns: the wait for the client takes place in the background
+ *   thread, so the window stays responsive. The "waiting for connection" dialog is displayed until the
+ *   client connects, its Cancel button (like Disconnect) gives up waiting
  * - Starts SocketThreadFunc in a background thread
  * 
  * UDP Socket (Connection Type 2):
  * - Creates and binds UDP socket for bidirectional communication
  * - Starts SocketThreadFunc in a background thread
  * 
- * Displays success/error messages in the caption bar.
+ * Displays success/error messages in the caption bar (a TCP server reports the connection as soon as the
+ * client has connected).
  * Handles CSerialException and CWSocketException errors gracefully.
  * 
  * Once the connection is up, its background thread keeps it up: if the USB serial adapter is
@@ -813,6 +845,8 @@ void CMainFrame::OnOpenSerialPort()
 	try
 	{
 		bool bOpened = false;
+		// Set when a TCP server is listening and no client has connected yet
+		bool bWaitForClient = false;
 		switch (theApp.m_nConnection)
 		{
 			case 0: // Serial Port Connection
@@ -843,20 +877,11 @@ void CMainFrame::OnOpenSerialPort()
 					else // TCP Server
 					{
 						// Set up TCP server to accept incoming connections:
-						// bind to specified local IP address and port, then listen (backlog = 5)
+						// bind to specified local IP address and port, then listen.
+						// A failure is reported right away. The client is accepted by the background thread,
+						// so that the user interface stays responsive and the wait can be cancelled
 						CreateTcpListener(m_pSocket);
-
-						// Display "waiting for connection" dialog
-						m_dlgIncoming.ShowWindow(SW_SHOW);
-						m_dlgIncoming.CenterWindow(this);
-						m_dlgIncoming.Invalidate();
-						m_dlgIncoming.UpdateWindow();
-
-						// Block until a client connects (stores in m_pIncomming)
-						m_pSocket.Accept(m_pIncomming);
-						// Hide the waiting dialog
-						m_dlgIncoming.ShowWindow(SW_HIDE);
-						EnableKeepAlive(m_pIncomming);
+						bWaitForClient = true;
 					}
 				}
 				else // UDP Socket
@@ -871,8 +896,9 @@ void CMainFrame::OnOpenSerialPort()
 
 		if (bOpened)
 		{
-			// Set flag to keep thread running
-			m_bReconnecting = false;
+			// Set flag to keep thread running. A TCP server without a client is in the same state as one that
+			// has lost its client: the thread accepts it. The flag has to be set before the thread starts
+			m_bReconnecting = bWaitForClient;
 			m_nThreadRunning = true;
 			// Create background thread to read incoming data, it restores the connection if it gets lost
 			if (theApp.m_nConnection == 0)
@@ -884,8 +910,18 @@ void CMainFrame::OnOpenSerialPort()
 				m_hSocketThread = CreateThread(nullptr, 0, SocketThreadFunc, this, 0, &m_nSocketTreadID);
 			}
 
-			// Show success message in caption bar
-			SetCaptionBarText(GetConnectionMessage(IDS_SERIAL_PORT_OPENED, IDS_SOCKET_CREATED));
+			if (bWaitForClient)
+			{
+				// Nobody is connected yet: clear an old message, which would stay on display while waiting.
+				// The connection is reported by OnConnectionRestored() when the client arrives
+				HideMessageBar();
+				ShowIncomingDialog();
+			}
+			else
+			{
+				// Show success message in caption bar
+				SetCaptionBarText(GetConnectionMessage(IDS_SERIAL_PORT_OPENED, IDS_SOCKET_CREATED));
+			}
 		}
 	}
 	catch (CSerialException& pException)
@@ -906,10 +942,9 @@ void CMainFrame::OnOpenSerialPort()
 		pException->GetErrorMessage(lpszErrorMessage, nErrorLength);
 		TRACE(_T("%s\n"), lpszErrorMessage);
 		pException->Delete();
-		// Release what has been created so far and stop waiting for the client
+		// Release what has been created so far
 		m_pIncomming.Close();
 		m_pSocket.Close();
-		m_dlgIncoming.ShowWindow(SW_HIDE);
 		SetCaptionBarText(lpszErrorMessage);
 		m_nThreadRunning = false;
 	}
@@ -920,10 +955,11 @@ void CMainFrame::OnOpenSerialPort()
  * 
  * Performs graceful shutdown of the connection:
  * - Sets m_nThreadRunning to false to signal thread termination, which also gives up
- *   restoring a connection that has been lost
+ *   restoring a connection that has been lost and waiting for the first client of a TCP server
  * - Wakes up the serial port thread, which sleeps until the port reports data
  * - Waits for all background threads to complete (INFINITE timeout)
  * - Closes serial port or socket resources
+ * - Hides the "waiting for connection" dialog
  * - Displays confirmation message in caption bar
  * 
  * Handles both serial port and socket connections (TCP/UDP).
@@ -966,6 +1002,8 @@ void CMainFrame::OnCloseSerialPort()
 	m_pSerialPort.Close();
 	m_pIncomming.Close();
 	m_pSocket.Close();
+	// Nobody waits for a client any more
+	HideIncomingDialog();
 
 	// Show confirmation message in caption bar
 	const CString strMessage = GetConnectionMessage(IDS_SERIAL_PORT_CLOSED, IDS_SOCKET_CLOSED);
@@ -1124,12 +1162,16 @@ LRESULT CMainFrame::OnConnectionLost(WPARAM /*wParam*/, LPARAM /*lParam*/)
  * @brief Handles the notification that the connection has been restored.
  * 
  * Posted (MSG_CONNECTION_RESTORED) by the connection thread once the serial port has been
- * opened again or the socket has been connected again.
+ * opened again or the socket has been connected again. A TCP server also posts it when the
+ * client it has been waiting for connects for the first time: the "waiting for connection"
+ * dialog is hidden and the connection is reported.
  * 
  * @return Always 0.
  */
 LRESULT CMainFrame::OnConnectionRestored(WPARAM /*wParam*/, LPARAM /*lParam*/)
 {
+	// The wait for the first client is over, whatever happened to the connection since
+	HideIncomingDialog();
 	// Ignore a late notification if the connection has been lost again or closed in the meantime
 	if (m_nThreadRunning && !m_bReconnecting)
 	{
@@ -1388,6 +1430,9 @@ DWORD WINAPI SerialPortThreadFunc(LPVOID pParam)
  * - Receives data from the connected server
  * 
  * TCP Server Mode:
+ * - Starts by waiting for the first client, the same way as it waits for a client that has been lost:
+ *   the listening socket (created by OnOpenSerialPort) is polled every 100 ms, so the wait ends
+ *   as soon as a client connects or the connection is closed
  * - Checks if incoming connection socket is readable
  * - Receives data from the connected client
  * 
@@ -1402,7 +1447,8 @@ DWORD WINAPI SerialPortThreadFunc(LPVOID pParam)
  * notifies the main frame (MSG_CONNECTION_LOST). Until the connection is back
  * (MSG_CONNECTION_RESTORED) it keeps retrying once a second:
  * - TCP Client: connects to the server again
- * - TCP Server: listens and accepts the client again
+ * - TCP Server: listens and accepts the client again (the first client is accepted the same way,
+ *   OnOpenSerialPort() sets m_bReconnecting before it starts the thread)
  * - UDP: binds the socket again
  * The thread never touches the user interface, because the UI thread may be waiting for it.
  * 

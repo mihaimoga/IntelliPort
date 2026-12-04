@@ -42,3 +42,19 @@ BEGIN_MESSAGE_MAP(CIncomingDlg, CDialogEx)
 END_MESSAGE_MAP()
 
 // CIncomingDlg message handlers
+
+void CIncomingDlg::OnOK()
+{
+	// The wait ends when a client connects or when it is cancelled, Enter must not dismiss the dialog
+}
+
+void CIncomingDlg::OnCancel()
+{
+	// The base class would only hide this modeless dialog and leave the wait running. Disconnect instead:
+	// the main frame stops the thread that waits for the client, which also hides this dialog
+	CWnd* pParent = GetParent();
+	if (pParent != nullptr)
+	{
+		pParent->PostMessage(WM_COMMAND, ID_CLOSE_SERIAL_PORT);
+	}
+}

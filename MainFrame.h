@@ -49,6 +49,8 @@ public:
 	bool SetStatusBarText(const CString& strMessage);
 	bool SetCaptionBarText(const CString& strMessage);
 	bool HideMessageBar();
+	void ShowIncomingDialog();
+	void HideIncomingDialog();
 	bool AddText(CString strText);
 	CString GetConnectionMessage(UINT nSerialPortFormatID, UINT nSocketFormatID) const;
 
@@ -73,7 +75,8 @@ public:
 	CTime m_pCurrentDateTime;
 	UINT_PTR m_nTimerID;
 	std::atomic<bool> m_nThreadRunning;
-	// Set while the connection is lost and the thread keeps trying to restore it
+	// Set while the connection is lost and the thread keeps trying to restore it. A TCP server sets it
+	// from the start: its thread accepts the first client in the background, the same way as a returning one
 	std::atomic<bool> m_bReconnecting;
 	// Signaled to wake up the serial port thread, which sleeps until the port reports an event
 	ATL::CEvent m_pSerialPortStop;

@@ -59,8 +59,8 @@ The **Clipboard** menu features typical editing commands which any Windows user 
 The **HyperTerminal** menu features the application's most important functions:
 
 - **Configure**: allows either serial port or TCP/UDP socket configuration for _IntelliPort_.
-- **Connect**: creates the remote connection using the current configuration. Once connected, _IntelliPort_ reopens the connection by itself, once a second, whenever it is lost later, for example when a USB serial adapter is unplugged and plugged back in or when a network connection drops.
-- **Disconnect**: closes the remote connection and stops the attempts to reopen a lost one.
+- **Connect**: creates the remote connection using the current configuration. In TCP server mode, _IntelliPort_ waits for a client in the background, so the window stays responsive, and the _waiting for a client_ dialog has a **Cancel** button to give up waiting. Once connected, _IntelliPort_ reopens the connection by itself, once a second, whenever it is lost later, for example when a USB serial adapter is unplugged and plugged back in or when a network connection drops.
+- **Disconnect**: closes the remote connection, stops the attempts to reopen a lost one and ends the wait for a TCP client.
 - **Send Text**: sends text to remote connection.
 
 ## Roadmap
@@ -77,7 +77,6 @@ _Last reviewed: November 2026 (version 1.47 in development)._
 ### Next (planned, next in line)
 
 - **Remember settings between sessions**: the serial port or TCP/UDP socket settings chosen in **Configure** are kept only while _IntelliPort_ is running, and every new start falls back to the defaults (no serial port configured, sockets set to 127.0.0.1 on port 8080). Saving them would let you reconnect in a couple of clicks.
-- **Responsive TCP server mode**: in TCP server mode _IntelliPort_ waits for a client inside a blocking call, so the window does not respond, and the wait cannot be cancelled, until a client connects. Moving the wait to a background thread would keep the interface responsive and let you cancel it.
 - **Logging options**: optional timestamps for received data, and a log that is written to a file as data arrives, so that long captures do not depend on saving by hand. Today the log lives in the window and is saved manually with **Save As**.
 
 ### Later (planned, larger efforts)

@@ -16,6 +16,10 @@ IntelliPort. If not, see <http://www.opensource.org/licenses/gpl-3.0.html>*/
 #pragma once
 
 // CIncomingDlg dialog
+//
+// Modeless dialog displayed while a TCP server waits for its first client. The wait happens in the
+// background thread, so the user interface stays responsive. Cancel (or Esc, or closing the dialog)
+// ends the wait by asking the parent frame to close the connection.
 
 class CIncomingDlg : public CDialogEx
 {
@@ -30,6 +34,8 @@ public:
 
 protected:
 	virtual void DoDataExchange(CDataExchange* pDX);    // DDX/DDV support
+	virtual void OnOK();
+	virtual void OnCancel();
 
 	DECLARE_MESSAGE_MAP()
 };

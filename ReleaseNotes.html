@@ -168,6 +168,7 @@
 							<ul>
 								<li>Updated the embedded web browser (Microsoft Edge).</li>
 								<li>Automatic reconnect: the connection is reopened after a USB serial adapter is unplugged and plugged back in, or after a network connection drops (TCP client, TCP server and UDP). The caption bar reports the loss and the recovery, and <em>Disconnect</em> stops the attempts.</li>
+								<li>Responsive TCP server mode: the wait for a client no longer blocks the window. <em>IntelliPort</em> only binds and listens on the interface thread, reporting an unusable address or port at once, and the connection thread accepts the client. The window stays responsive while it waits, and the <em>waiting for a client</em> dialog has a <em>Cancel</em> button (<em>Disconnect</em> works as well) to give up waiting.</li>
 								<li>Fixed the connection thread using a full CPU core after the remote TCP peer closed the connection, and a failed connection attempt leaving its socket and the <em>waiting for a client</em> dialog behind.</li>
 								<li>Lower CPU use on serial ports: the serial port reader no longer checks the port status in a continuous loop, which kept a full CPU core busy. It now waits for communication events and sleeps until data arrives.</li>
 								<li>The <em>Check for Updates</em> dialog now stays open when no new version is found, while the application exits after launching an available installer so its files can be updated.</li>
