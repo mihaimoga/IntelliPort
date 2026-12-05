@@ -40,6 +40,7 @@ protected:
 public:
 	virtual BOOL OnInitDialog();
 	afx_msg void OnDestroy();
+	afx_msg LRESULT OnDpiChanged(WPARAM wParam, LPARAM lParam);
 	virtual void OnOK();
 
 	DECLARE_MESSAGE_MAP()

@@ -19,6 +19,7 @@ IntelliPort. If not, see <http://www.opensource.org/licenses/gpl-3.0.html>*/
 #include "stdafx.h"
 #include "IntelliPort.h"
 #include "InputDlg.h"
+#include "DpiHelper.h"
 
 /**
  * @class CInputDlg
@@ -34,30 +35,14 @@ IMPLEMENT_DYNAMIC(CInputDlg, CDialogEx)
 /**
  * @brief Constructor for CInputDlg.
  * 
- * Initializes the dialog and creates a Consolas monospace font for the input field,
- * which is appropriate for terminal/serial communication display.
+ * Initializes the dialog. The Consolas monospace font of the input field is
+ * created in OnInitDialog, once the DPI of the monitor that displays the dialog is known.
  * 
  * @param pParent Pointer to the parent window, or NULL for no parent.
  */
 CInputDlg::CInputDlg(CWnd* pParent /*=NULL*/)
 	: CDialogEx(CInputDlg::IDD, pParent)
 {
-	// Create a monospace terminal font (Consolas, 10pt) for clear text display
-	VERIFY(m_fontTerminal.CreateFont(
-		-MulDiv(10, GetDeviceCaps(::GetDC(nullptr), LOGPIXELSY), 72), // nHeight - 10 point size
-		0,                         // nWidth - default width
-		0,                         // nEscapement - no rotation
-		0,                         // nOrientation - no text angle
-		FW_NORMAL,                 // nWeight - normal weight
-		FALSE,                     // bItalic - not italic
-		FALSE,                     // bUnderline - not underlined
-		0,                         // cStrikeOut - no strikethrough
-		ANSI_CHARSET,              // nCharSet - ANSI character set
-		OUT_DEFAULT_PRECIS,        // nOutPrecision - default precision
-		CLIP_DEFAULT_PRECIS,       // nClipPrecision - default clipping
-		ANTIALIASED_QUALITY,       // nQuality - antialiased for smooth rendering
-		DEFAULT_PITCH | FF_MODERN, // nPitchAndFamily - monospace modern font
-		_T("Consolas")));          // lpszFacename - Consolas font
 }
 
 /**
@@ -89,6 +74,7 @@ void CInputDlg::DoDataExchange(CDataExchange* pDX)
 // Message map - connects Windows messages to handler functions
 BEGIN_MESSAGE_MAP(CInputDlg, CDialogEx)
 	ON_WM_DESTROY()  // Handle WM_DESTROY message for cleanup
+	ON_MESSAGE(WM_DPICHANGED, &CInputDlg::OnDpiChanged)  // Handle the dialog moving to a monitor with another DPI
 END_MESSAGE_MAP()
 
 // CInputDlg message handlers
@@ -96,8 +82,9 @@ END_MESSAGE_MAP()
 /**
  * @brief Initializes the input dialog.
  * 
- * Sets the terminal font for the send data input control to provide
- * a monospace display suitable for terminal communication.
+ * Creates the terminal font for the DPI of the monitor that displays the dialog and
+ * sets it for the send data input control to provide a monospace display suitable
+ * for terminal communication.
  * 
  * @return TRUE to set focus to the first control, FALSE if focus was set manually.
  */
@@ -106,11 +93,32 @@ BOOL CInputDlg::OnInitDialog()
 	// Call base class initialization
 	CDialogEx::OnInitDialog();
 
-	// Apply the monospace terminal font to the input field
-	m_pSendData.SetFont(&m_fontTerminal);
+	// Create a monospace terminal font (Consolas, 10pt) for clear text display
+	// and apply it to the input field
+	VERIFY(CDpiHelper::ReplaceTerminalFont(m_fontTerminal, &m_pSendData, CDpiHelper::GetWindowDpi(m_hWnd), ANTIALIASED_QUALITY));
 
 	return TRUE;  // return TRUE unless you set the focus to a control
 	// EXCEPTION: OCX Property Pages should return FALSE
+}
+
+/**
+ * @brief Handles the dialog moving to a monitor with a different DPI.
+ * 
+ * Windows resizes the dialog and its controls, the terminal font has to be
+ * created again for the new DPI.
+ * 
+ * @param wParam The new DPI is in the high-order word.
+ * @param lParam Pointer to the suggested size and position of the dialog.
+ * @return The result of the default processing.
+ */
+LRESULT CInputDlg::OnDpiChanged(WPARAM wParam, LPARAM /*lParam*/)
+{
+	// Let Windows scale the dialog first
+	const LRESULT lResult = Default();
+
+	CDpiHelper::ReplaceTerminalFont(m_fontTerminal, &m_pSendData, HIWORD(wParam), ANTIALIASED_QUALITY);
+
+	return lResult;
 }
 
 /**

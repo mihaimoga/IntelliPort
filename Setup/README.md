@@ -25,7 +25,7 @@ You can install IntelliPort using one of the following methods:
 
 ## 🖥️ Requirements
 
-- Windows operating system
+- Windows operating system (the MSI installer carries the x64 build; Windows 11 on Arm runs it through its x64 emulation, and the [main README](../README.md) explains how to build the native ARM64 version)
 - Administrative privileges (for MSI installation)
 
 ## 📁 Contents

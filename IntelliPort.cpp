@@ -420,9 +420,11 @@ BOOL CAboutDlg::OnInitDialog()
 		if (nSecond == (nFirst + 2))
 			strVersion.Insert(nFirst + 1, _T("0"));
 
-		// Display version with platform architecture (32-bit or 64-bit)
+		// Display version with platform architecture (32-bit, 64-bit or ARM64)
 #if _WIN32 || _WIN64
-#if _WIN64
+#if defined _M_ARM64
+		m_ctrlVersion.SetWindowText(strName + _T(" version ") + strVersion + _T(" (ARM64)"));
+#elif _WIN64
 		m_ctrlVersion.SetWindowText(strName + _T(" version ") + strVersion + _T(" (64-bit)"));
 #else
 		m_ctrlVersion.SetWindowText(strName + _T(" version ") + strVersion + _T(" (32-bit)"));

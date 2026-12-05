@@ -29,6 +29,18 @@ These instructions will allow you to run a portable or mini-portable (also calle
 
 The portable zip edition of _IntelliPort_ can be removed by deleting the directory they came in. If you manually set up file associations or context-menu entries in the OS, it is your responsibility to remove them yourself.
 
+### Windows on Arm and high-DPI displays
+
+_IntelliPort_ can be built as a native ARM64 application, for Windows on Arm devices. The installer carries the x64 build, which Windows 11 on Arm runs through its x64 emulation. To build the native version, install the _MSVC Build Tools for ARM64/ARM64EC (Latest)_ and _C++ MFC for Latest Build Tools (ARM64/ARM64EC)_ components of Visual Studio, then build the `ARM64` platform of the solution (the `genUp4win` updater is built together with the application):
+
+```cmd
+msbuild IntelliPort.sln /p:Configuration=Release /p:Platform=ARM64
+```
+
+The executable is written to the `ARM64\Release` folder.
+
+_IntelliPort_ is Per-Monitor V2 DPI aware, so Windows does not stretch its window to match the scale of the display, and the interface stays sharp on high-DPI and mixed-DPI setups. When you move the window to a monitor with another scale, or change the scale in the Windows settings, the ribbon, the status bar and the font of the log are resized at once, without restarting _IntelliPort_. This needs Windows 10 version 1703 or later; older versions of Windows use the scale of the primary monitor for every monitor, as before.
+
 ## Working with Files
 
 A “file” is the basic unit of what is edited in _IntelliPort_, but that term actually covers multiple related concepts. Primarily, the “file” is the series of bytes stored on a disk or other storage medium and accessed through your computer’s filesystem; and pedantically, if the document you are editing has never been saved to the filesystem, it’s not technically a file, though common usage applies that term to unsaved documents as well. The “document” refers to the text being edited, whether it’s a new, unsaved document, or whether it’s a document that’s been previously saved as a file on the filesystem. And finally, in _IntelliPort_, each document is presented in a Tab in one of the two Views of the _IntelliPort_ user interface, which are the graphical containers which _IntelliPort_ uses to manipulate files and other documents, though many users think of the user interface element as the “file” as well.
@@ -92,9 +104,8 @@ _Last reviewed: December 2026 (version 1.47 in development)._
 ### Under consideration (ideas, not yet committed)
 
 - **Hex view and binary data**: show received bytes in hexadecimal next to their text and send raw bytes. Today everything received is displayed as UTF-8 text and everything sent is UTF-8 text.
-- **Native ARM64 and high-DPI support**: a native ARM64 build for Windows on Arm devices (_IntelliPort_ is currently built for x86 and x64) and Per-Monitor V2 DPI awareness for a sharper interface on high-DPI and mixed-DPI displays.
 - **More interface languages**: the interface already comes in Romanian, Russian, German, English, French, Italian, Spanish and Greek. Translations into other languages, for example Turkish, Chinese or Czech (which the genUp4win updater already supports), are welcome as pull requests.
-- **Automated builds**: a GitHub Actions workflow that builds the Win32 and x64 configurations for every pull request, so that contributions get quick feedback.
+- **Automated builds**: a GitHub Actions workflow that builds the Win32, x64 and ARM64 configurations for every pull request, so that contributions get quick feedback.
 
 ### Help shape the roadmap
 

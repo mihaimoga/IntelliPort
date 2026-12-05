@@ -25,6 +25,7 @@ IntelliPort. If not, see <http://www.opensource.org/licenses/gpl-3.0.html>*/
 
 #include "IntelliPortDoc.h"
 #include "IntelliPortView.h"
+#include "DpiHelper.h"
 
 #ifdef _DEBUG
 #define new DEBUG_NEW
@@ -151,12 +152,28 @@ BOOL CIntelliPortView::OnPreparePrinting(CPrintInfo* pInfo)
  * - Allocates GDI resources for printing
  * - Calculates page layout and line spacing
  * - Prepares text formatting for the printer device context
+ * - Maps the terminal font to the printer. The size of the font depends on the DPI of the monitor
+ *   that displays the view, but the base class assumes the system DPI
  * 
  * @param pDC Pointer to the printer device context.
  * @param pInfo Pointer to CPrintInfo structure containing print job information.
  */
 void CIntelliPortView::OnBeginPrinting(CDC* pDC, CPrintInfo* pInfo)
 {
+	LOGFONT lf = {};
+	CFont* pViewFont = GetFont();
+	if (GetPrinterFont() == nullptr && pViewFont != nullptr && pViewFont->GetLogFont(&lf) != 0)
+	{
+		const int nViewDpi = static_cast<int>(CDpiHelper::GetWindowDpi(GetSafeHwnd()));
+		lf.lfHeight = MulDiv(lf.lfHeight, pDC->GetDeviceCaps(LOGPIXELSY), nViewDpi);
+		lf.lfWidth = MulDiv(lf.lfWidth, pDC->GetDeviceCaps(LOGPIXELSX), nViewDpi);
+		// The base class keeps the printer font that is already set instead of mapping the font of the view
+		if (m_fontPrinter.CreateFontIndirect(&lf))
+		{
+			SetPrinterFont(&m_fontPrinter);
+		}
+	}
+
 	// Delegate to base class for standard initialization
 	CEditView::OnBeginPrinting(pDC, pInfo);
 }
@@ -165,7 +182,7 @@ void CIntelliPortView::OnBeginPrinting(CDC* pDC, CPrintInfo* pInfo)
  * @brief Called by the framework when printing ends.
  * 
  * Performs cleanup tasks after the last page is printed:
- * - Releases GDI resources allocated during printing
+ * - Releases GDI resources allocated during printing, including the printer font
  * - Cleans up temporary print-related data structures
  * - Restores view state after printing completes
  * 
@@ -176,6 +193,9 @@ void CIntelliPortView::OnEndPrinting(CDC* pDC, CPrintInfo* pInfo)
 {
 	// Delegate to base class for standard cleanup
 	CEditView::OnEndPrinting(pDC, pInfo);
+
+	SetPrinterFont(nullptr);
+	m_fontPrinter.DeleteObject();
 }
 
 /**

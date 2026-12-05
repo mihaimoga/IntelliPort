@@ -24,7 +24,13 @@ IntelliPort. If not, see <http://www.opensource.org/licenses/gpl-3.0.html>*/
 #include "genUp4win/genUp4win.h"
 
 // Link appropriate genUp4win library based on platform and configuration
-#if _WIN64
+#if defined _M_ARM64
+#ifdef _DEBUG
+#pragma comment(lib, "ARM64/Debug/genUp4win.lib")   // ARM64 Debug build
+#else
+#pragma comment(lib, "ARM64/Release/genUp4win.lib") // ARM64 Release build
+#endif
+#elif _WIN64
 #ifdef _DEBUG
 #pragma comment(lib, "x64/Debug/genUp4win.lib")     // 64-bit Debug build
 #else

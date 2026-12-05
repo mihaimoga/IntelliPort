@@ -25,6 +25,7 @@ IntelliPort. If not, see <http://www.opensource.org/licenses/gpl-3.0.html>*/
 
 #include "IntelliPortDoc.h"
 #include "MainFrame.h"
+#include "DpiHelper.h"
 #include <propkey.h>
 
 #ifdef _DEBUG
@@ -156,11 +157,12 @@ END_MESSAGE_MAP()
  * 
  * Initializes the document and creates a terminal font:
  * - Sets BOM (Byte Order Mark) to unknown state
- * - Creates Consolas font (10pt, monospace) for terminal display
- * - Configures font with antialiasing for better readability
+ * - Creates Consolas font (10pt, monospace) for terminal display, sized for the system DPI
  * 
  * The Consolas font is ideal for terminal/console applications due to
  * its clear character differentiation (0 vs O, 1 vs l vs I, etc.).
+ * The font is sized again for the monitor that displays the view by
+ * OnNewDocument and by UpdateTerminalFont.
  */
 CIntelliPortDoc::CIntelliPortDoc()
 {
@@ -169,21 +171,7 @@ CIntelliPortDoc::CIntelliPortDoc()
 	m_BOM = BOM::Unknown;
 
 	// Create terminal font with Consolas typeface (monospace font)
-	VERIFY(m_fontTerminal.CreateFont(
-		-MulDiv(10, GetDeviceCaps(::GetDC(nullptr), LOGPIXELSY), 72), // nHeight - 10pt font size
-		0,                         // nWidth - use default width (maintain aspect ratio)
-		0,                         // nEscapement - no text rotation
-		0,                         // nOrientation - no baseline rotation
-		FW_NORMAL,                 // nWeight - normal weight (not bold)
-		FALSE,                     // bItalic - not italic
-		FALSE,                     // bUnderline - not underlined
-		0,                         // cStrikeOut - no strikethrough
-		ANSI_CHARSET,              // nCharSet - ANSI character set
-		OUT_DEFAULT_PRECIS,        // nOutPrecision - default output precision
-		CLIP_DEFAULT_PRECIS,       // nClipPrecision - default clipping precision
-		DEFAULT_QUALITY,           // nQuality - default quality (antialiased)
-		DEFAULT_PITCH | FF_MODERN, // nPitchAndFamily - fixed-pitch modern font
-		_T("Consolas")));          // lpszFacename - Consolas font family
+	VERIFY(CDpiHelper::CreateTerminalFont(m_fontTerminal, CDpiHelper::GetSystemDpi(), DEFAULT_QUALITY));
 }
 
 /**
@@ -229,14 +217,31 @@ BOOL CIntelliPortDoc::OnNewDocument()
 	}
 
 	// Configure edit control for terminal display
-	// Set monospace font for better alignment and readability
-	reinterpret_cast<CEditView*>(m_viewList.GetHead())->GetEditCtrl().SetFont(&m_fontTerminal);
+	// Set monospace font for better alignment and readability, sized for the monitor that displays the view
+	UpdateTerminalFont(CDpiHelper::GetWindowDpi(reinterpret_cast<CEditView*>(m_viewList.GetHead())->GetSafeHwnd()));
 	// Make read-only to prevent user editing of terminal output
 	reinterpret_cast<CEditView*>(m_viewList.GetHead())->GetEditCtrl().SetReadOnly(TRUE);
 	// Remove text length limit (default is 32KB) for unlimited terminal output
 	reinterpret_cast<CEditView*>(m_viewList.GetHead())->GetEditCtrl().LimitText(-1);
 
 	return TRUE;
+}
+
+/**
+ * @brief Rebuilds the terminal font for a DPI and applies it to the view.
+ * 
+ * The 10pt Consolas font has a size in pixels that depends on the DPI, so it has
+ * to be created again when the window moves to a monitor with a different DPI.
+ * 
+ * @param nDpi DPI of the monitor that displays the view.
+ */
+void CIntelliPortDoc::UpdateTerminalFont(UINT nDpi)
+{
+	// The view that shows the terminal text. A single document has one view, and it may not exist yet
+	POSITION pos = GetFirstViewPosition();
+	CView* pView = (pos != nullptr) ? GetNextView(pos) : nullptr;
+
+	VERIFY(CDpiHelper::ReplaceTerminalFont(m_fontTerminal, pView, nDpi, DEFAULT_QUALITY));
 }
 
 /**

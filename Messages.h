@@ -21,3 +21,6 @@ static constexpr UINT MSG_RUN_ASYNC_CALLBACK = WM_APP + 124;
 // A TCP server also posts MSG_CONNECTION_RESTORED when the first client connects.
 static constexpr UINT MSG_CONNECTION_LOST = WM_APP + 125;
 static constexpr UINT MSG_CONNECTION_RESTORED = WM_APP + 126;
+// Posted to the main frame when the ribbon has to be built again for the DPI of the monitor that displays the window,
+// at a time when the ribbon can be safely replaced (no modal dialog and no print preview)
+static constexpr UINT MSG_UPDATE_RIBBON_DPI = WM_APP + 127;

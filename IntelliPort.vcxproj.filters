@@ -404,6 +404,9 @@
     <ClInclude Include="WebBrowserDlg.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="DpiHelper.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="IntelliPort.cpp">
@@ -451,6 +454,9 @@
     <ClCompile Include="WebBrowserDlg.cpp">
       <Filter>Resource Files\Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="DpiHelper.cpp">
+      <Filter>Resource Files\Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="IntelliPort.rc">
@@ -468,6 +474,11 @@
   <ItemGroup>
     <Image Include="IntelliPort.png" />
     <Image Include="IntelliPort-Configure.png" />
+  </ItemGroup>
+  <ItemGroup>
+    <Manifest Include="IntelliPort.manifest">
+      <Filter>Resource Files</Filter>
+    </Manifest>
   </ItemGroup>
   <ItemGroup>
     <Natvis Include="$(MSBuildThisFileDirectory)..\..\natvis\wil.natvis" />

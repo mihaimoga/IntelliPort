@@ -19,6 +19,7 @@ IntelliPort. If not, see <http://www.opensource.org/licenses/gpl-3.0.html>*/
 #include "stdafx.h"
 #include "IntelliPort.h"
 #include "MainFrame.h"
+#include "IntelliPortDoc.h"
 #include "ConfigureDlg.h"
 #include "InputDlg.h"
 #include "WebBrowserDlg.h"
@@ -298,6 +299,10 @@ IMPLEMENT_DYNCREATE(CMainFrame, CFrameWndEx)
 // Message map - connects Windows messages and commands to handler functions
 BEGIN_MESSAGE_MAP(CMainFrame, CFrameWndEx)
 	ON_WM_CREATE()
+	ON_WM_ENABLE()
+	ON_WM_SETTINGCHANGE()
+	ON_MESSAGE(WM_DPICHANGED, &CMainFrame::OnDpiChanged)
+	ON_MESSAGE(MSG_UPDATE_RIBBON_DPI, &CMainFrame::OnUpdateRibbonDpi)
 	// Global help commands
 	ON_COMMAND(ID_HELP_FINDER, &CFrameWndEx::OnHelpFinder)
 	ON_COMMAND(ID_HELP, &CFrameWndEx::OnHelp)
@@ -350,6 +355,7 @@ END_MESSAGE_MAP()
  * - Initializes the serial control lines (all low, DTR and RTS not changed by the user)
  * - Sets default connection parameters (invalid state until configured)
  * - Initializes default network settings (localhost:8080)
+ * - Assumes the system DPI until the window is created and the DPI of its monitor is known
  */
 CMainFrame::CMainFrame()
 {
@@ -358,6 +364,10 @@ CMainFrame::CMainFrame()
 	
 	// Initialize time tracking for caption bar auto-hide
 	m_pCurrentDateTime = CTime::GetCurrentTime();
+
+	// The ribbon is built for the DPI of the monitor that displays the window, which OnCreate gets
+	m_nDpi = CDpiHelper::GetSystemDpi();
+	m_nRibbonDpi = m_nDpi;
 	
 	// Create ring buffer for data communication (64KB)
 	m_pRingBuffer.Create(0x10000);
@@ -415,6 +425,7 @@ CMainFrame::~CMainFrame()
  * @brief Handles the WM_CREATE message during window creation.
  * 
  * Initializes all user interface elements and starts the timer:
+ * - Adapts the fonts and image sizes of MFC to the DPI of the monitor that displays the window
  * - Sets up Visual Studio 2005 style docking behavior
  * - Creates and loads the ribbon bar from resources
  * - Creates the status bar with a single pane
@@ -431,6 +442,12 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	// Call base class OnCreate first
 	if (CFrameWndEx::OnCreate(lpCreateStruct) == -1)
 		return -1;
+
+	// MFC computes its fonts and image sizes for the system DPI. Adapt them to the monitor that displays
+	// the window before the bars are created, so they have the right size from the start
+	m_nDpi = CDpiHelper::GetWindowDpi(m_hWnd);
+	CDpiHelper::UpdateMfcGlobals(m_nDpi);
+	m_nRibbonDpi = m_nDpi;
 
 	// Set up modern docking window behavior (VS 2005 style)
 	CDockingManager::SetDockingMode(DT_SMART);
@@ -529,8 +546,8 @@ bool CMainFrame::CreateCaptionBar()
 	bool bNameValid;
 	CString strTemp, strTemp2;
 	
-	// Set the info icon on the caption bar
-	m_wndCaptionBar.SetBitmap(IDB_INFO, RGB(255, 255, 255), FALSE, CMFCCaptionBar::ALIGN_LEFT);
+	// Set the info icon on the caption bar, sized for the DPI of the window
+	m_wndCaptionBar.SetBitmapForDpi(IDB_INFO, RGB(255, 255, 255), CMFCCaptionBar::ALIGN_LEFT, m_nDpi);
 	
 	// Load and set the tooltip text
 	bNameValid = strTemp.LoadString(IDS_CAPTION_IMAGE_TIP);
@@ -542,6 +559,176 @@ bool CMainFrame::CreateCaptionBar()
 	// Initially hide the message bar
 	HideMessageBar();
 	return true;
+}
+
+/**
+ * @brief Handles the WM_DPICHANGED message.
+ *
+ * Windows sends it when the window moves to a monitor with another DPI, or when the scale of its
+ * monitor is changed. The window takes the size that Windows suggests, so it keeps the same
+ * physical size, then the whole user interface is adapted to the new DPI.
+ *
+ * @param wParam The DPI of the window is in the high-order word.
+ * @param lParam Pointer to the RECT with the suggested position and size of the window, or 0.
+ * @return 0 if the message has been processed.
+ */
+LRESULT CMainFrame::OnDpiChanged(WPARAM wParam, LPARAM lParam)
+{
+	const RECT* pSuggestedRect = reinterpret_cast<const RECT*>(lParam);
+	if (pSuggestedRect != nullptr && IsWindowVisible() && !IsIconic())
+	{
+		SetWindowPos(nullptr, pSuggestedRect->left, pSuggestedRect->top,
+			pSuggestedRect->right - pSuggestedRect->left, pSuggestedRect->bottom - pSuggestedRect->top,
+			SWP_NOZORDER | SWP_NOACTIVATE);
+	}
+
+	ApplyDpi(HIWORD(wParam));
+	return 0;
+}
+
+/**
+ * @brief Adapts the user interface to the DPI of the monitor that displays the window.
+ *
+ * Updates the fonts and image sizes of MFC, the ribbon, the terminal font, the image of the caption
+ * bar and the layout of the bars. The ribbon is not replaced while a modal dialog or a print preview
+ * is displayed, it is updated when they are closed.
+ *
+ * @param nDpi DPI of the monitor that displays the window.
+ */
+void CMainFrame::ApplyDpi(UINT nDpi)
+{
+	if (nDpi == 0)
+	{
+		return;
+	}
+
+	m_nDpi = nDpi;
+	CDpiHelper::UpdateMfcGlobals(m_nDpi);
+	// A new visual manager loads the images of the menus again, at the new scale
+	CMFCVisualManager::SetDefaultManager(RUNTIME_CLASS(CMFCVisualManagerWindows));
+
+	UpdateRibbonDpi();
+
+	CIntelliPortDoc* pDoc = DYNAMIC_DOWNCAST(CIntelliPortDoc, GetActiveDocument());
+	if (pDoc != nullptr)
+	{
+		pDoc->UpdateTerminalFont(m_nDpi);
+	}
+
+	if (m_wndCaptionBar.GetSafeHwnd() != nullptr)
+	{
+		m_wndCaptionBar.SetBitmapForDpi(IDB_INFO, RGB(255, 255, 255), CMFCCaptionBar::ALIGN_LEFT, m_nDpi);
+	}
+
+	if (m_wndStatusBar.GetSafeHwnd() != nullptr)
+	{
+		m_wndStatusBar.RecalcLayout();
+	}
+
+	RecalcLayout();
+	RedrawWindow(nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+}
+
+/**
+ * @brief Builds the ribbon again if its images do not match the DPI of the window.
+ *
+ * MFC resizes the images of the ribbon when it loads them. The ribbon keeps pointers to its elements while a
+ * command or the Customize dialog runs, and it can not be replaced during a print preview, so in these cases the
+ * update is postponed until OnEnable or OnSetPreviewMode request it again.
+ */
+void CMainFrame::UpdateRibbonDpi()
+{
+	if (m_nRibbonDpi == m_nDpi || m_wndRibbonBar.GetSafeHwnd() == nullptr || IsPrintPreview() || !IsWindowEnabled())
+	{
+		return;
+	}
+
+	if (m_wndRibbonBar.Reload(IDR_RIBBON))
+	{
+		m_nRibbonDpi = m_nDpi;
+	}
+}
+
+/**
+ * @brief Posts a request to update the ribbon, if it does not match the DPI of the window.
+ *
+ * The request is posted, so the ribbon is never replaced while one of its commands is still running.
+ */
+void CMainFrame::RequestRibbonDpiUpdate()
+{
+	if (m_nRibbonDpi != m_nDpi && GetSafeHwnd() != nullptr)
+	{
+		PostMessage(MSG_UPDATE_RIBBON_DPI);
+	}
+}
+
+/**
+ * @brief Handles the MSG_UPDATE_RIBBON_DPI message posted by RequestRibbonDpiUpdate.
+ *
+ * @return 0 if the message has been processed.
+ */
+LRESULT CMainFrame::OnUpdateRibbonDpi(WPARAM /*wParam*/, LPARAM /*lParam*/)
+{
+	UpdateRibbonDpi();
+	return 0;
+}
+
+/**
+ * @brief Handles the WM_ENABLE message.
+ *
+ * When a modal dialog is closed, the ribbon is updated if the DPI has changed while the dialog was displayed.
+ *
+ * @param bEnable TRUE if the window has been enabled, FALSE if it has been disabled.
+ */
+void CMainFrame::OnEnable(BOOL bEnable)
+{
+	CFrameWndEx::OnEnable(bEnable);
+
+	if (bEnable)
+	{
+		RequestRibbonDpiUpdate();
+	}
+}
+
+/**
+ * @brief Handles the WM_SETTINGCHANGE message.
+ *
+ * When the metrics of the system change, MFC rebuilds its fonts and image scale for the system DPI.
+ * If the window is displayed on a monitor with another DPI, they are adapted to it again.
+ *
+ * @param uFlags The system parameter that has changed.
+ * @param lpszSection Name of the changed section, or NULL.
+ */
+void CMainFrame::OnSettingChange(UINT uFlags, LPCTSTR lpszSection)
+{
+	CFrameWndEx::OnSettingChange(uFlags, lpszSection);
+
+	// The same changes that make the ribbon rebuild the fonts of MFC
+	if ((uFlags == SPI_SETNONCLIENTMETRICS || uFlags == SPI_SETWORKAREA || uFlags == SPI_SETICONTITLELOGFONT) &&
+		m_nDpi != CDpiHelper::GetSystemDpi())
+	{
+		m_nRibbonDpi = 0;
+		ApplyDpi(m_nDpi);
+	}
+}
+
+/**
+ * @brief Called when the print preview is started or closed.
+ *
+ * The ribbon can not be replaced during a print preview. When the preview is closed, the ribbon is
+ * updated if the DPI has changed in the meantime.
+ *
+ * @param bPreview TRUE if the print preview is started, FALSE if it is closed.
+ * @param pState Pointer to the state of the print preview.
+ */
+void CMainFrame::OnSetPreviewMode(BOOL bPreview, CPrintPreviewState* pState)
+{
+	CFrameWndEx::OnSetPreviewMode(bPreview, pState);
+
+	if (!bPreview)
+	{
+		RequestRibbonDpiUpdate();
+	}
 }
 
 /**

@@ -20,11 +20,13 @@ This document provides instructions, architectural context, conventions, and wor
 	- `RingBuffer.h`: Lock-free / efficient memory ring buffer for incoming/outgoing stream data.
 	- `EdgeWebBrowser.h` / `EdgeWebBrowser.cpp`: Embedded Microsoft Edge WebView2 control integration.
 	- `ConfigureDlg`, `IncomingDlg`, `InputDlg`, `CheckForUpdatesDlg`, `WebBrowserDlg`: UI dialogs for settings, connection alerts, input prompts, and update workflows.
+	- `DpiHelper.h` / `DpiHelper.cpp`: Per-Monitor V2 DPI helpers (`CDpiHelper`, plus the `CDpiRibbonBar` and `CDpiCaptionBar` classes that rebuild the ribbon and the caption bar image for a new DPI).
+	- `IntelliPort.manifest`: application manifest that declares Per-Monitor V2 DPI awareness. The project sets `EnableDPIAwareness` to `false`, so that the linker does not add the default system-DPI entry of MFC.
 - **`genUp4win/genUp4win.vcxproj`** (Updater Module):
   - Generic Windows software updater DLL / library.
   - Handles HTTPS downloading (`URLDownloadToFile`), XML configuration parsing (`AppSettings`), and SHA-256 checksum verification (`SHA256.h` / `SHA256.cpp`).
 - **`Setup/Setup.vdproj`**:
-  - Visual Studio Installer project to create MSI deployment packages (`IntelliPortSetup.msi`).
+  - Visual Studio Installer project to create MSI deployment packages (`IntelliPortSetup.msi`). It carries the x64 build only; there is no ARM64 package.
 
 ---
 
@@ -38,7 +40,7 @@ This document provides instructions, architectural context, conventions, and wor
 - **Tooling & Platform**:
   - Visual Studio 2022+ (`v143`/`v145` Platform Toolsets)
   - Windows SDK 10.0+
-  - Target Architectures: `Win32` (x86) and `x64`
+  - Target Architectures: `Win32` (x86), `x64` and `ARM64` (Windows on Arm)
   - Build Configurations: `Debug` and `Release`
 
 ---
@@ -58,7 +60,11 @@ msbuild IntelliPort.sln /p:Configuration=Release /p:Platform=x64
 msbuild IntelliPort.sln /p:Configuration=Debug /p:Platform=x64
 msbuild IntelliPort.sln /p:Configuration=Release /p:Platform=Win32
 msbuild IntelliPort.sln /p:Configuration=Debug /p:Platform=Win32
+msbuild IntelliPort.sln /p:Configuration=Release /p:Platform=ARM64
+msbuild IntelliPort.sln /p:Configuration=Debug /p:Platform=ARM64
 ```
+
+The `ARM64` platform needs the *MSVC Build Tools for ARM64/ARM64EC (Latest)* and *C++ MFC for Latest Build Tools (ARM64/ARM64EC)* components of Visual Studio. ARM64 binaries only run on Windows on Arm devices, so on an x86/x64 machine they can be built but not executed. The solution builds `genUp4win` for the same platform, and `CheckForUpdatesDlg.cpp` links `ARM64/<Configuration>/genUp4win.lib`.
 
 ### Resource Compilation
 When modifying dialogs, icons, strings, or menus:
@@ -123,6 +129,11 @@ Agents must adhere to the project's established conventions (see also `CONTRIBUT
 3. **Thread Safety & Sockets/Serial**:
    - Serial communication (`CSerialPort`) and socket operations (`SocMFC`) involve asynchronous / threaded I/O.
    - Synchronize shared buffers (`RingBuffer`) carefully to prevent deadlocks or race conditions.
-4. **Validation**:
+4. **High-DPI (Per-Monitor V2) and ARM64**:
+   - The application is Per-Monitor V2 DPI aware (`IntelliPort.manifest`), so never assume 96 DPI or the system DPI: scale pixel values and fonts with `CDpiHelper` (`GetWindowDpi`, `GetImageScale`, `CreateTerminalFont`) and the DPI of the window. Windows scales the dialogs, and WebView2 handles its own DPI.
+   - `CMainFrame::OnDpiChanged` handles `WM_DPICHANGED` and calls `ApplyDpi`, which refreshes the MFC globals (`CDpiHelper::UpdateMfcGlobals`), reloads the ribbon (`CDpiRibbonBar::Reload`) and updates the terminal font, the caption bar image and the layout. The ribbon is not replaced while a modal dialog or the print preview is displayed; `OnEnable` and `OnSetPreviewMode` catch up. Do not call `ForceRecalcLayout` or `AFX_GLOBAL_DATA::UpdateFonts` after `UpdateMfcGlobals`: they reset the fonts and image scale of MFC to the system DPI.
+   - Known limitations: MFC computes the metrics of the integrated ribbon caption (`SM_CYCAPTION` and the like) from the system DPI, so the caption can be slightly off on a monitor whose DPI differs from it; custom groups created with the Customize dialog of the ribbon are not kept when the ribbon is rebuilt for a new DPI (the quick access toolbar, the active tab and the minimized state are kept); Windows older than Windows 10 version 1703 falls back to system DPI awareness.
+   - The ARM64 configurations compile the same sources. `_WIN64` is defined on ARM64 as well, so test `_M_ARM64` before it, and keep the ARM64 branches of `stdafx.h` (Common-Controls manifest dependency) and `CheckForUpdatesDlg.cpp` (`genUp4win.lib` path) when adding platform specific code.
+5. **Validation**:
    - Run compilation via build tools after making modifications.
-   - Verify that all project configurations (Debug/Release, x86/x64) compile cleanly without introducing compiler warnings.
+   - Verify that all project configurations (Debug/Release, x86/x64/ARM64) compile cleanly without introducing compiler warnings.

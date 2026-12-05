@@ -41,6 +41,7 @@ public:
 
 // Operations
 public:
+	void UpdateTerminalFont(UINT nDpi);
 
 // Overrides
 public:

@@ -22,6 +22,7 @@ IntelliPort. If not, see <http://www.opensource.org/licenses/gpl-3.0.html>*/
 #include "SocMFC.h"
 #include "RingBuffer.h"
 #include "IncomingDlg.h"
+#include "DpiHelper.h"
 #include <atomic>
 #include <mutex>
 
@@ -41,6 +42,7 @@ public:
 // Overrides
 public:
 	virtual BOOL PreCreateWindow(CREATESTRUCT& cs);
+	virtual void OnSetPreviewMode(BOOL bPreview, CPrintPreviewState* pState);
 
 // Implementation
 public:
@@ -60,12 +62,15 @@ public:
 #endif
 
 protected:  // control bar embedded members
-	CMFCRibbonBar m_wndRibbonBar;
+	CDpiRibbonBar m_wndRibbonBar;
 	CMFCRibbonApplicationButton m_MainButton;
 	CMFCToolBarImages m_PanelImages;
 	CMFCRibbonStatusBar m_wndStatusBar;
-	CMFCCaptionBar m_wndCaptionBar;
+	CDpiCaptionBar m_wndCaptionBar;
 	CIncomingDlg m_dlgIncoming;
+	// DPI of the monitor that displays the window. The ribbon is built for m_nRibbonDpi, which is 0 when it has to be built again
+	UINT m_nDpi;
+	UINT m_nRibbonDpi;
 public:
 	std::mutex m_pMutualAccess;
 	CRingBuffer m_pRingBuffer;
@@ -100,6 +105,10 @@ protected:
 	afx_msg int OnCreate(LPCREATESTRUCT lpCreateStruct);
 	afx_msg void OnDestroy();
 	afx_msg void OnTimer(UINT_PTR nIDEvent);
+	afx_msg void OnEnable(BOOL bEnable);
+	afx_msg void OnSettingChange(UINT uFlags, LPCTSTR lpszSection);
+	afx_msg LRESULT OnDpiChanged(WPARAM wParam, LPARAM lParam);
+	afx_msg LRESULT OnUpdateRibbonDpi(WPARAM wParam, LPARAM lParam);
 	afx_msg void OnViewCaptionBar();
 	afx_msg void OnUpdateViewCaptionBar(CCmdUI* pCmdUI);
 	afx_msg void OnOptions();
@@ -138,6 +147,11 @@ protected:
 	void RefreshControlLines();
 	void RestoreControlLines();
 	void ToggleControlLine(bool bDtr);
+
+	// Per-Monitor DPI
+	void ApplyDpi(UINT nDpi);
+	void UpdateRibbonDpi();
+	void RequestRibbonDpiUpdate();
 
 	DECLARE_MESSAGE_MAP()
 };

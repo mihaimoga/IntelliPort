@@ -241,7 +241,7 @@ BOOL CConfigureDlg::OnInitDialog()
 		}
 		case CBR_57600:
 		{
-			m_pBaudRate.SetCurSel(0);
+			m_pBaudRate.SetCurSel(10);
 			break;
 		}
 		case CBR_115200:

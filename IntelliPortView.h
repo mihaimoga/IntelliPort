@@ -48,6 +48,7 @@ public:
 #endif
 
 protected:
+	CFont m_fontPrinter; // terminal font mapped to the printer, only while printing
 
 // Generated message map functions
 protected:

@@ -61,6 +61,11 @@
 						<li>Run <em>IntelliPort</em> from the new folder</li>
 					</ul>
 					<p>The portable zip edition of <em>IntelliPort</em> can be removed by deleting the directory they came in. If you manually set up file associations or context-menu entries in the OS, it is your responsibility to remove them yourself.</p>
+					<h3>Windows on Arm and high-DPI displays</h3>
+					<p><em>IntelliPort</em> can be built as a native ARM64 application, for Windows on Arm devices. The installer carries the x64 build, which Windows 11 on Arm runs through its x64 emulation. To build the native version, install the <em>MSVC Build Tools for ARM64/ARM64EC (Latest)</em> and <em>C++ MFC for Latest Build Tools (ARM64/ARM64EC)</em> components of Visual Studio, then build the <code>ARM64</code> platform of the solution (the <code>genUp4win</code> updater is built together with the application):</p>
+					<pre><code>msbuild IntelliPort.sln /p:Configuration=Release /p:Platform=ARM64</code></pre>
+					<p>The executable is written to the <code>ARM64\Release</code> folder.</p>
+					<p><em>IntelliPort</em> is Per-Monitor V2 DPI aware, so Windows does not stretch its window to match the scale of the display, and the interface stays sharp on high-DPI and mixed-DPI setups. When you move the window to a monitor with another scale, or change the scale in the Windows settings, the ribbon, the status bar and the font of the log are resized at once, without restarting <em>IntelliPort</em>. This needs Windows 10 version 1703 or later; older versions of Windows use the scale of the primary monitor for every monitor, as before.</p>
 
 					<h2>Working with Files</h2>
 					<p>A &ldquo;file&rdquo; is the basic unit of what is edited in <em>IntelliPort</em>, but that term actually covers multiple related concepts. Primarily, the &ldquo;file&rdquo; is the series of bytes stored on a disk or other storage medium and accessed through your computer&rsquo;s filesystem; and pedantically, if the document you are editing has never been saved to the filesystem, it&rsquo;s not technically a file, though common usage applies that term to unsaved documents as well. The &ldquo;document&rdquo; refers to the text being edited, whether it&rsquo;s a new, unsaved document, or whether it&rsquo;s a document that&rsquo;s been previously saved as a file on the filesystem. And finally, in <em>IntelliPort</em>, each document is presented in a Tab in one of the two Views of the <em>IntelliPort</em> user interface, which are the graphical containers which <em>IntelliPort</em> uses to manipulate files and other documents, though many users think of the user interface element as the &ldquo;file&rdquo; as well.</p>
@@ -124,9 +129,8 @@
 					<h3>Under consideration <small class="text-body-secondary fw-normal">ideas, not yet committed</small></h3>
 					<ul>
 						<li><strong>Hex view and binary data</strong>: show received bytes in hexadecimal next to their text and send raw bytes. Today everything received is displayed as UTF-8 text and everything sent is UTF-8 text.</li>
-						<li><strong>Native ARM64 and high-DPI support</strong>: a native ARM64 build for Windows on Arm devices (<em>IntelliPort</em> is currently built for x86 and x64) and Per-Monitor V2 DPI awareness for a sharper interface on high-DPI and mixed-DPI displays.</li>
 						<li><strong>More interface languages</strong>: the interface already comes in Romanian, Russian, German, English, French, Italian, Spanish and Greek. Translations into other languages, for example Turkish, Chinese or Czech (which the genUp4win updater already supports), are welcome as pull requests.</li>
-						<li><strong>Automated builds</strong>: a GitHub Actions workflow that builds the Win32 and x64 configurations for every pull request, so that contributions get quick feedback.</li>
+						<li><strong>Automated builds</strong>: a GitHub Actions workflow that builds the Win32, x64 and ARM64 configurations for every pull request, so that contributions get quick feedback.</li>
 					</ul>
 
 					<h3>Help shape the roadmap</h3>
