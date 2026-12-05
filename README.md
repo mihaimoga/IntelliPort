@@ -72,7 +72,7 @@ The **Control Lines** panel shows the control lines of the serial port while a s
 
 This roadmap outlines where _IntelliPort_ is heading. It brings together planned improvements, ideas for features that are not available yet, and the maintenance work that goes into every release. Items are grouped by horizon rather than by date, and their order may change as feedback arrives or as the libraries _IntelliPort_ builds on evolve, so please treat it as a statement of intent, not a promise. For everything that has already shipped, see the [Release Notes](https://github.com/mihaimoga/IntelliPort/releases).
 
-_Last reviewed: November 2026 (version 1.47 in development)._
+_Last reviewed: December 2026 (version 1.47 in development)._
 
 ### Now (in progress and ongoing)
 

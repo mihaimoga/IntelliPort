@@ -26,7 +26,6 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <None Include="ReadMe.txt" />
     <None Include="IntelliPort.reg" />
     <None Include="res\info.bmp">
       <Filter>Resource Files</Filter>

@@ -479,7 +479,6 @@ echo.
     <None Include="LICENSE" />
     <None Include="packages.config" />
     <None Include="README.md" />
-    <None Include="ReadMe.txt" />
     <None Include="ReleaseNotes.html" />
     <None Include="res\1403987236_socket.png" />
     <None Include="res\buttons.bmp" />
