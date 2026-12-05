@@ -26,6 +26,7 @@ IntelliPort. If not, see <http://www.opensource.org/licenses/gpl-3.0.html>*/
 #include "Messages.h"
 #include <mswsock.h>
 #include <mstcpip.h>
+#include <winioctl.h>
 
 #ifdef _DEBUG
 #define new DEBUG_NEW
@@ -47,6 +48,14 @@ namespace
 	// A sleeping serial port thread still looks at the port this often, in case the driver does not
 	// complete its pending request when the USB serial adapter is unplugged
 	constexpr DWORD SERIAL_LIVENESS_INTERVAL = 1000;
+	// The timer that reads the control lines of the serial port (the timer that checks the ring buffer is 1) and how often it fires
+	constexpr UINT_PTR SERIAL_LINES_TIMER = 2;
+	constexpr UINT SERIAL_LINES_INTERVAL = 250;
+	// The driver request that reports the DTR and RTS lines (IOCTL_SERIAL_GET_DTRRTS) and the bits of its answer
+	// (SERIAL_DTR_STATE, SERIAL_RTS_STATE). They are declared in ntddser.h, which redefines macros of winioctl.h
+	constexpr DWORD SERIAL_GET_DTRRTS = CTL_CODE(FILE_DEVICE_SERIAL_PORT, 30, METHOD_BUFFERED, FILE_ANY_ACCESS);
+	constexpr ULONG SERIAL_DTR_ASSERTED = 0x00000001;
+	constexpr ULONG SERIAL_RTS_ASSERTED = 0x00000002;
 
 	// Sleeps for the requested time and returns false as soon as the connection has to be closed
 	bool WaitWhileRunning(const CMainFrame* pMainFrame, DWORD nMilliseconds)
@@ -78,6 +87,42 @@ namespace
 		}
 	}
 
+	// Whether the configured flow control leaves the DTR line to the driver, which then refuses to change it
+	bool IsDtrHandshake()
+	{
+		const CSerialPort2::FlowControl nFlowControl = static_cast<CSerialPort2::FlowControl>(theApp.m_nFlowControl);
+		return (nFlowControl == CSerialPort2::FlowControl::CtsDtrFlowControl) || (nFlowControl == CSerialPort2::FlowControl::DsrDtrFlowControl);
+	}
+
+	// Whether the configured flow control leaves the RTS line to the driver, which then refuses to change it
+	bool IsRtsHandshake()
+	{
+		const CSerialPort2::FlowControl nFlowControl = static_cast<CSerialPort2::FlowControl>(theApp.m_nFlowControl);
+		return (nFlowControl == CSerialPort2::FlowControl::CtsRtsFlowControl) || (nFlowControl == CSerialPort2::FlowControl::DsrRtsFlowControl);
+	}
+
+	// Makes the DTR and RTS lines that the flow control does not drive plain outputs, high until the user changes them.
+	// Open() only sets the handshake that the flow control needs and keeps the other settings of the driver, which are
+	// those of the last connection (even of another program): a line left in handshake mode could not be toggled
+	bool SetupControlLines(CSerialPort2& pSerialPort)
+	{
+		DCB pState = { 0, };
+		pState.DCBlength = sizeof(DCB);
+		if (!pSerialPort.GetState(pState))
+		{
+			return false;
+		}
+		if (!IsDtrHandshake())
+		{
+			pState.fDtrControl = DTR_CONTROL_ENABLE;
+		}
+		if (!IsRtsHandshake())
+		{
+			pState.fRtsControl = RTS_CONTROL_ENABLE;
+		}
+		return (pSerialPort.SetState(pState) != FALSE);
+	}
+
 	// Opens the serial port with the configured parameters, returns ERROR_SUCCESS or the Windows error code
 	DWORD OpenConfiguredSerialPort(CSerialPort2& pSerialPort)
 	{
@@ -96,6 +141,14 @@ namespace
 			TRUE))
 		{
 			const DWORD nError = ::GetLastError();
+			return (nError != ERROR_SUCCESS) ? nError : ERROR_GEN_FAILURE;
+		}
+
+		// The lines that the flow control does not drive have to follow the user, whatever the driver kept from the last connection
+		if (!SetupControlLines(pSerialPort))
+		{
+			const DWORD nError = ::GetLastError();
+			pSerialPort.Close();
 			return (nError != ERROR_SUCCESS) ? nError : ERROR_GEN_FAILURE;
 		}
 
@@ -155,6 +208,37 @@ namespace
 		}
 	}
 
+	// Reads the state of the DTR and RTS lines, which are outputs, from the driver. Returns false if the driver cannot report them
+	bool ReadDtrRtsLines(CSerialPort2& pSerialPort, bool& bDtr, bool& bRts)
+	{
+		ATL::CEvent pDone;
+		if (!pDone.Create(nullptr, TRUE, FALSE, nullptr))
+		{
+			return false;
+		}
+
+		// The port is opened in overlapped mode, so the request has to be overlapped too
+		OVERLAPPED pRequest = { 0, };
+		pRequest.hEvent = pDone;
+		ULONG nLines = 0;
+		DWORD nBytesReturned = 0;
+		if (!::DeviceIoControl(pSerialPort, SERIAL_GET_DTRRTS, nullptr, 0, &nLines, static_cast<DWORD>(sizeof(nLines)), &nBytesReturned, &pRequest))
+		{
+			if ((::GetLastError() != ERROR_IO_PENDING) || !pSerialPort.GetOverlappedResult(pRequest, nBytesReturned, TRUE))
+			{
+				return false;
+			}
+		}
+		if (nBytesReturned < sizeof(nLines))
+		{
+			return false;
+		}
+
+		bDtr = ((nLines & SERIAL_DTR_ASSERTED) != 0);
+		bRts = ((nLines & SERIAL_RTS_ASSERTED) != 0);
+		return true;
+	}
+
 	// Creates the socket that listens for the incoming TCP connections
 	void CreateTcpListener(CWSocket& pSocket)
 	{
@@ -200,6 +284,7 @@ namespace
  * - Automatic recovery of the connection (USB serial adapter plugged back in, network back up)
  * - Ring buffer for asynchronous data handling
  * - Caption bar for displaying notifications
+ * - Control lines of the serial port: toggling DTR and RTS, showing the state of CTS and DSR
  * 
  * The frame supports three connection types:
  * - Serial port communication (RS-232)
@@ -230,12 +315,18 @@ BEGIN_MESSAGE_MAP(CMainFrame, CFrameWndEx)
 	ON_COMMAND(ID_OPEN_SERIAL_PORT, &CMainFrame::OnOpenSerialPort)
 	ON_COMMAND(ID_CLOSE_SERIAL_PORT, &CMainFrame::OnCloseSerialPort)
 	ON_COMMAND(ID_SEND_RECEIVE, &CMainFrame::OnSendReceive)
+	ON_COMMAND(ID_SERIAL_DTR, &CMainFrame::OnSerialDtr)
+	ON_COMMAND(ID_SERIAL_RTS, &CMainFrame::OnSerialRts)
 	ON_MESSAGE(MSG_CONNECTION_LOST, &CMainFrame::OnConnectionLost)
 	ON_MESSAGE(MSG_CONNECTION_RESTORED, &CMainFrame::OnConnectionRestored)
 	ON_UPDATE_COMMAND_UI(ID_CONFIG_SERIAL_PORT, &CMainFrame::OnUpdateConfigureSerialPort)
 	ON_UPDATE_COMMAND_UI(ID_OPEN_SERIAL_PORT, &CMainFrame::OnUpdateOpenSerialPort)
 	ON_UPDATE_COMMAND_UI(ID_CLOSE_SERIAL_PORT, &CMainFrame::OnUpdateCloseSerialPort)
 	ON_UPDATE_COMMAND_UI(ID_SEND_RECEIVE, &CMainFrame::OnUpdateSendReceive)
+	ON_UPDATE_COMMAND_UI(ID_SERIAL_DTR, &CMainFrame::OnUpdateSerialDtr)
+	ON_UPDATE_COMMAND_UI(ID_SERIAL_RTS, &CMainFrame::OnUpdateSerialRts)
+	ON_UPDATE_COMMAND_UI(ID_SERIAL_CTS, &CMainFrame::OnUpdateSerialCts)
+	ON_UPDATE_COMMAND_UI(ID_SERIAL_DSR, &CMainFrame::OnUpdateSerialDsr)
 	ON_WM_TIMER()
 	ON_WM_DESTROY()
 	ON_COMMAND(IDC_TWITTER, &CMainFrame::OnTwitter)
@@ -256,6 +347,7 @@ END_MESSAGE_MAP()
  * - Loads application visual style from settings
  * - Creates ring buffer for data communication (64KB)
  * - Initializes threading variables to null/false
+ * - Initializes the serial control lines (all low, DTR and RTS not changed by the user)
  * - Sets default connection parameters (invalid state until configured)
  * - Initializes default network settings (localhost:8080)
  */
@@ -278,6 +370,15 @@ CMainFrame::CMainFrame()
 	m_nSerialPortThreadID = 0;
 	m_nSocketTreadID = 0;
 	m_nTimerID = 0;
+	m_nControlLinesTimerID = 0;
+
+	// Initialize the serial control lines: all low, and the driver decides on DTR and RTS until the user changes them
+	m_bDtrLine = false;
+	m_bRtsLine = false;
+	m_bCtsLine = false;
+	m_bDsrLine = false;
+	m_nDtrChoice = -1;
+	m_nRtsChoice = -1;
 
 	// Initialize serial port configuration to invalid state
 	theApp.m_nBaudRate = -1;
@@ -320,6 +421,7 @@ CMainFrame::~CMainFrame()
  * - Creates the caption bar for notifications
  * - Creates the incoming connection dialog (for TCP server mode)
  * - Starts a 10ms timer for ring buffer checking
+ * - Starts a timer that reads the control lines of the serial port a few times per second
  * 
  * @param lpCreateStruct Pointer to CREATESTRUCT containing window creation parameters.
  * @return 0 on success, -1 if creation fails.
@@ -377,6 +479,9 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	// Start a timer that fires every 10 milliseconds
 	// Timer is used to check ring buffer for incoming data
 	m_nTimerID = SetTimer(1, 10, NULL);
+
+	// Start a timer that reads the state of the serial control lines (DTR, RTS, CTS and DSR)
+	m_nControlLinesTimerID = SetTimer(SERIAL_LINES_TIMER, SERIAL_LINES_INTERVAL, NULL);
 
 	return 0;
 }
@@ -444,12 +549,14 @@ bool CMainFrame::CreateCaptionBar()
  * 
  * Performs cleanup before the window is destroyed:
  * - Kills the timer used for ring buffer checking
+ * - Kills the timer used for reading the serial control lines
  * - Calls base class OnDestroy for standard cleanup
  */
 void CMainFrame::OnDestroy()
 {
-	// Kill the timer
+	// Kill the timers
 	VERIFY(KillTimer(m_nTimerID));
+	VERIFY(KillTimer(m_nControlLinesTimerID));
 
 	CFrameWndEx::OnDestroy();
 }
@@ -466,7 +573,10 @@ void CMainFrame::OnDestroy()
  * The ring buffer is accessed with mutex locking to ensure thread safety
  * between the UI thread and background reading threads.
  * 
- * @param nIDEvent Timer identifier (must match m_nTimerID).
+ * The second timer (m_nControlLinesTimerID) reads the control lines of the serial port
+ * a few times per second.
+ * 
+ * @param nIDEvent Timer identifier (must match m_nTimerID or m_nControlLinesTimerID).
  */
 void CMainFrame::OnTimer(UINT_PTR nIDEvent)
 {
@@ -502,6 +612,11 @@ void CMainFrame::OnTimer(UINT_PTR nIDEvent)
 		}
 		// Release mutex lock
 		m_pMutualAccess.unlock();
+	}
+	else if (nIDEvent == m_nControlLinesTimerID)
+	{
+		// The ribbon shows the lines when the user interface is next updated
+		RefreshControlLines();
 	}
 
 	CFrameWndEx::OnTimer(nIDEvent);
@@ -819,6 +934,7 @@ void CMainFrame::OnConfigureSerialPort()
  * - Opens the COM port with configured parameters, in overlapped mode: the background thread sleeps
  *   until the port reports that data has arrived, and data can still be sent in the meantime
  * - Starts SerialPortThreadFunc in a background thread
+ * - Shows the control lines of the port (DTR, RTS, CTS and DSR) in the ribbon
  * 
  * TCP Socket (Connection Type 1):
  * - Client mode: Connects to the configured server
@@ -904,6 +1020,10 @@ void CMainFrame::OnOpenSerialPort()
 			if (theApp.m_nConnection == 0)
 			{
 				m_hSerialPortThread = CreateThread(nullptr, 0, SerialPortThreadFunc, this, 0, &m_nSerialPortThreadID);
+				// The driver has set the control lines when it opened the port, the user has not changed them yet
+				m_nDtrChoice = -1;
+				m_nRtsChoice = -1;
+				RefreshControlLines();
 			}
 			else
 			{
@@ -1166,6 +1286,9 @@ LRESULT CMainFrame::OnConnectionLost(WPARAM /*wParam*/, LPARAM /*lParam*/)
  * client it has been waiting for connects for the first time: the "waiting for connection"
  * dialog is hidden and the connection is reported.
  * 
+ * The driver sets the DTR and RTS lines to its own defaults when it opens a serial port again, so
+ * the lines that the user has changed are set again (RestoreControlLines).
+ * 
  * @return Always 0.
  */
 LRESULT CMainFrame::OnConnectionRestored(WPARAM /*wParam*/, LPARAM /*lParam*/)
@@ -1175,6 +1298,7 @@ LRESULT CMainFrame::OnConnectionRestored(WPARAM /*wParam*/, LPARAM /*lParam*/)
 	// Ignore a late notification if the connection has been lost again or closed in the meantime
 	if (m_nThreadRunning && !m_bReconnecting)
 	{
+		RestoreControlLines();
 		SetCaptionBarText(GetConnectionMessage(IDS_SERIAL_PORT_OPENED, IDS_SOCKET_CREATED));
 	}
 	return 0;
@@ -1231,6 +1355,228 @@ void CMainFrame::OnUpdateCloseSerialPort(CCmdUI* pCmdUI)
 void CMainFrame::OnUpdateSendReceive(CCmdUI* pCmdUI)
 {
 	pCmdUI->Enable(m_nThreadRunning && !m_bReconnecting);
+}
+
+/**
+ * @brief Updates the UI state for the DTR command.
+ * 
+ * The check box shows the state of the DTR line and can be clicked while a serial connection is up.
+ * It stays disabled (and still shows the line) while the flow control drives the DTR line (CTS/DTR
+ * or DSR/DTR): the driver refuses to change it.
+ * 
+ * @param pCmdUI Pointer to the CCmdUI object representing the ribbon check box.
+ */
+void CMainFrame::OnUpdateSerialDtr(CCmdUI* pCmdUI)
+{
+	const bool bConnected = IsSerialConnected();
+	pCmdUI->Enable(bConnected && !IsDtrHandshake());
+	pCmdUI->SetCheck(bConnected && m_bDtrLine);
+}
+
+/**
+ * @brief Updates the UI state for the RTS command.
+ * 
+ * The check box shows the state of the RTS line and can be clicked while a serial connection is up.
+ * It stays disabled (and still shows the line) while the flow control drives the RTS line (CTS/RTS
+ * or DSR/RTS): the driver refuses to change it.
+ * 
+ * @param pCmdUI Pointer to the CCmdUI object representing the ribbon check box.
+ */
+void CMainFrame::OnUpdateSerialRts(CCmdUI* pCmdUI)
+{
+	const bool bConnected = IsSerialConnected();
+	pCmdUI->Enable(bConnected && !IsRtsHandshake());
+	pCmdUI->SetCheck(bConnected && m_bRtsLine);
+}
+
+/**
+ * @brief Updates the UI state for the CTS indicator.
+ * 
+ * CTS is an input, driven by the remote device: the check box only shows the state of the line
+ * while a serial connection is up and is always disabled.
+ * 
+ * @param pCmdUI Pointer to the CCmdUI object representing the ribbon check box.
+ */
+void CMainFrame::OnUpdateSerialCts(CCmdUI* pCmdUI)
+{
+	pCmdUI->Enable(FALSE);
+	pCmdUI->SetCheck(IsSerialConnected() && m_bCtsLine);
+}
+
+/**
+ * @brief Updates the UI state for the DSR indicator.
+ * 
+ * DSR is an input, driven by the remote device: the check box only shows the state of the line
+ * while a serial connection is up and is always disabled.
+ * 
+ * @param pCmdUI Pointer to the CCmdUI object representing the ribbon check box.
+ */
+void CMainFrame::OnUpdateSerialDsr(CCmdUI* pCmdUI)
+{
+	pCmdUI->Enable(FALSE);
+	pCmdUI->SetCheck(IsSerialConnected() && m_bDsrLine);
+}
+
+/**
+ * @brief Toggles the DTR line of the serial port.
+ */
+void CMainFrame::OnSerialDtr()
+{
+	ToggleControlLine(true);
+}
+
+/**
+ * @brief Toggles the RTS line of the serial port.
+ */
+void CMainFrame::OnSerialRts()
+{
+	ToggleControlLine(false);
+}
+
+/**
+ * @brief Tells whether a serial port connection is up.
+ * 
+ * The control lines of the serial port can be used while its connection is up, not for a
+ * TCP/UDP socket and not while a lost connection is being restored: the connection thread
+ * has released the port until it can open it again.
+ * 
+ * @return true if the serial port is in use, false otherwise.
+ */
+bool CMainFrame::IsSerialConnected() const
+{
+	return (theApp.m_nConnection == 0) && m_nThreadRunning && !m_bReconnecting;
+}
+
+/**
+ * @brief Reads the state of the control lines of the serial port.
+ * 
+ * Called by the timer a few times per second, and right after the port has been opened or a line has
+ * been changed:
+ * - CTS and DSR are inputs, driven by the remote device: GetCommModemStatus() reports them
+ * - DTR and RTS are outputs: the driver reports them (IOCTL_SERIAL_GET_DTRRTS), so a line that
+ *   the flow control drives is shown as it really is. If the driver cannot report them, the choice
+ *   of the user is shown, or high if there is none (the driver sets both lines when it opens the port)
+ * 
+ * The port is used with the mutex locked, because the connection thread releases it when the connection
+ * is lost. All the lines read low while there is no serial connection. The ribbon shows them when the
+ * user interface is next updated.
+ */
+void CMainFrame::RefreshControlLines()
+{
+	bool bDtr = false;
+	bool bRts = false;
+	bool bCts = false;
+	bool bDsr = false;
+	{
+		// Lock mutex to prevent conflicts with the connection thread, which releases the port when it is lost
+		std::lock_guard<std::mutex> pLock(m_pMutualAccess);
+		if (IsSerialConnected() && m_pSerialPort.IsOpen())
+		{
+			// The non-throwing interface is used, a line that cannot be read just reads low
+			CSerialPort2& pSerialPort = m_pSerialPort;
+			DWORD nModemStatus = 0;
+			if (pSerialPort.GetModemStatus(nModemStatus))
+			{
+				bCts = ((nModemStatus & MS_CTS_ON) != 0);
+				bDsr = ((nModemStatus & MS_DSR_ON) != 0);
+			}
+			if (!ReadDtrRtsLines(pSerialPort, bDtr, bRts))
+			{
+				bDtr = (m_nDtrChoice != 0);
+				bRts = (m_nRtsChoice != 0);
+			}
+		}
+	}
+	m_bDtrLine = bDtr;
+	m_bRtsLine = bRts;
+	m_bCtsLine = bCts;
+	m_bDsrLine = bDsr;
+}
+
+/**
+ * @brief Sets the DTR and RTS lines again after a lost serial connection has been restored.
+ * 
+ * The driver sets the lines to its own defaults when it opens the port again. A line that the user has
+ * changed is set the way the user left it, a line that the user has not touched stays as the driver
+ * left it. A line that the flow control drives is not set, the driver refuses it. The lines are read
+ * afterwards, so the ribbon shows what they really are.
+ */
+void CMainFrame::RestoreControlLines()
+{
+	{
+		// Lock mutex to prevent conflicts with the connection thread, which releases the port when it is lost
+		std::lock_guard<std::mutex> pLock(m_pMutualAccess);
+		if (IsSerialConnected() && m_pSerialPort.IsOpen())
+		{
+			// The non-throwing interface is used, the lines are read back anyway, so a refusal shows
+			CSerialPort2& pSerialPort = m_pSerialPort;
+			if ((m_nDtrChoice >= 0) && !IsDtrHandshake())
+			{
+				pSerialPort.Escape((m_nDtrChoice != 0) ? SETDTR : CLRDTR);
+			}
+			if ((m_nRtsChoice >= 0) && !IsRtsHandshake())
+			{
+				pSerialPort.Escape((m_nRtsChoice != 0) ? SETRTS : CLRRTS);
+			}
+		}
+	}
+	RefreshControlLines();
+}
+
+/**
+ * @brief Toggles the DTR or RTS line of the serial port.
+ * 
+ * The line is driven to the opposite of the state on display. The choice is remembered, so that the
+ * line is set again if the connection is lost and restored. The lines are read back right away, so
+ * the ribbon shows what the driver has done. A failure is reported in the caption bar (error beep).
+ * 
+ * @param bDtr true for the DTR line, false for the RTS line.
+ */
+void CMainFrame::ToggleControlLine(bool bDtr)
+{
+	const bool bAssert = !(bDtr ? m_bDtrLine : m_bRtsLine);
+	bool bDone = false;
+	try
+	{
+		// Lock mutex to prevent conflicts with the connection thread, which releases the port when it is lost
+		std::lock_guard<std::mutex> pLock(m_pMutualAccess);
+		// The port is not usable while a lost connection is being restored
+		if (IsSerialConnected() && m_pSerialPort.IsOpen())
+		{
+			DWORD nFunction = 0;
+			if (bDtr)
+			{
+				nFunction = bAssert ? SETDTR : CLRDTR;
+			}
+			else
+			{
+				nFunction = bAssert ? SETRTS : CLRRTS;
+			}
+			// The driver refuses to change a line that the flow control drives, the throwing interface reports it
+			m_pSerialPort.Escape(nFunction);
+			bDone = true;
+		}
+	}
+	catch (CSerialException& pException)
+	{
+		const int nErrorLength = 0x100;
+		TCHAR lpszErrorMessage[nErrorLength] = { 0, };
+		pException.GetErrorMessage2(lpszErrorMessage, nErrorLength);
+		TRACE(_T("%s\n"), lpszErrorMessage);
+		SetCaptionBarText(lpszErrorMessage);
+	}
+
+	if (bDone)
+	{
+		int& nChoice = bDtr ? m_nDtrChoice : m_nRtsChoice;
+		nChoice = bAssert ? 1 : 0;
+	}
+	else
+	{
+		MessageBeep(MB_ICONERROR);
+	}
+	// Show what the driver has done, whether it has changed the line or not
+	RefreshControlLines();
 }
 
 /**

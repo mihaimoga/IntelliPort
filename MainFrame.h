@@ -84,6 +84,16 @@ public:
 	HANDLE m_hSocketThread;
 	DWORD m_nSerialPortThreadID;
 	DWORD m_nSocketTreadID;
+	// The control lines of the serial port as they were last read from the port.
+	// Only the user interface thread uses them, the lines are read by a timer
+	bool m_bDtrLine;
+	bool m_bRtsLine;
+	bool m_bCtsLine;
+	bool m_bDsrLine;
+	// What the user has set the DTR and RTS lines to: 1 = high, 0 = low, -1 = not changed (the driver decides)
+	int m_nDtrChoice;
+	int m_nRtsChoice;
+	UINT_PTR m_nControlLinesTimerID;
 
 // Generated message map functions
 protected:
@@ -101,12 +111,18 @@ protected:
 	afx_msg void OnOpenSerialPort();
 	afx_msg void OnCloseSerialPort();
 	afx_msg void OnSendReceive();
+	afx_msg void OnSerialDtr();
+	afx_msg void OnSerialRts();
 	afx_msg LRESULT OnConnectionLost(WPARAM wParam, LPARAM lParam);
 	afx_msg LRESULT OnConnectionRestored(WPARAM wParam, LPARAM lParam);
 	afx_msg void OnUpdateConfigureSerialPort(CCmdUI* pCmdUI);
 	afx_msg void OnUpdateOpenSerialPort(CCmdUI* pCmdUI);
 	afx_msg void OnUpdateCloseSerialPort(CCmdUI* pCmdUI);
 	afx_msg void OnUpdateSendReceive(CCmdUI* pCmdUI);
+	afx_msg void OnUpdateSerialDtr(CCmdUI* pCmdUI);
+	afx_msg void OnUpdateSerialRts(CCmdUI* pCmdUI);
+	afx_msg void OnUpdateSerialCts(CCmdUI* pCmdUI);
+	afx_msg void OnUpdateSerialDsr(CCmdUI* pCmdUI);
 	afx_msg void OnTwitter();
 	afx_msg void OnLinkedin();
 	afx_msg void OnFacebook();
@@ -116,6 +132,12 @@ protected:
 	afx_msg void OnWiki();
 	afx_msg void OnUserManual();
 	afx_msg void OnCheckForUpdates();
+
+	// Serial control lines
+	bool IsSerialConnected() const;
+	void RefreshControlLines();
+	void RestoreControlLines();
+	void ToggleControlLine(bool bDtr);
 
 	DECLARE_MESSAGE_MAP()
 };

@@ -93,6 +93,11 @@
 						<li><strong>Disconnect</strong>: closes the remote connection, stops the attempts to reopen a lost one and ends the wait for a TCP client.</li>
 						<li><strong>Send Text</strong>: sends text to remote connection.</li>
 					</ul>
+					<p>The <strong>Control Lines</strong> panel shows the control lines of the serial port while a serial connection is up. Its check boxes are cleared and unavailable when <em>IntelliPort</em> is not connected, while a lost connection is being restored and for TCP/UDP sockets:</p>
+					<ul>
+						<li><strong>DTR</strong> and <strong>RTS</strong>: the lines that <em>IntelliPort</em> drives. A check mark means that the line is raised. When the port is opened, the lines that the flow control does not drive are raised, whatever state an earlier session left them in; click the check box to toggle such a line. When the flow control chosen in <strong>Configure</strong> drives a line (<strong>CTS/RTS</strong> and <strong>DSR/RTS</strong> drive RTS, <strong>CTS/DTR</strong> and <strong>DSR/DTR</strong> drive DTR), its check box keeps showing the state of the line but cannot be clicked, because the serial driver does not allow changing it. After a lost connection has been restored, the lines that you toggled are set again.</li>
+						<li><strong>CTS</strong> and <strong>DSR</strong>: the lines that the remote device drives. Their check boxes only show the state of the lines (a check mark means that the line is raised) and cannot be clicked.</li>
+					</ul>
 
 					<h2 id="roadmap">Roadmap</h2>
 					<p>This roadmap outlines where <em>IntelliPort</em> is heading. It brings together planned improvements, ideas for features that are not available yet, and the maintenance work that goes into every release. Items are grouped by horizon rather than by date, and their order may change as feedback arrives or as the libraries <em>IntelliPort</em> builds on evolve, so please treat it as a statement of intent, not a promise. For everything that has already shipped, see the <a href="ReleaseNotes.html">Release Notes</a>.</p>
@@ -119,7 +124,6 @@
 					<h3>Under consideration <small class="text-body-secondary fw-normal">ideas, not yet committed</small></h3>
 					<ul>
 						<li><strong>Hex view and binary data</strong>: show received bytes in hexadecimal next to their text and send raw bytes. Today everything received is displayed as UTF-8 text and everything sent is UTF-8 text.</li>
-						<li><strong>Serial control lines</strong>: show and toggle the DTR and RTS lines and show the state of CTS and DSR. Today they are only driven indirectly by the flow control choice in <strong>Configure</strong>.</li>
 						<li><strong>Native ARM64 and high-DPI support</strong>: a native ARM64 build for Windows on Arm devices (<em>IntelliPort</em> is currently built for x86 and x64) and Per-Monitor V2 DPI awareness for a sharper interface on high-DPI and mixed-DPI displays.</li>
 						<li><strong>More interface languages</strong>: the interface already comes in Romanian, Russian, German, English, French, Italian, Spanish and Greek. Translations into other languages, for example Turkish, Chinese or Czech (which the genUp4win updater already supports), are welcome as pull requests.</li>
 						<li><strong>Automated builds</strong>: a GitHub Actions workflow that builds the Win32 and x64 configurations for every pull request, so that contributions get quick feedback.</li>

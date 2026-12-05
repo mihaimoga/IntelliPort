@@ -63,6 +63,11 @@ The **HyperTerminal** menu features the application's most important functions:
 - **Disconnect**: closes the remote connection, stops the attempts to reopen a lost one and ends the wait for a TCP client.
 - **Send Text**: sends text to remote connection.
 
+The **Control Lines** panel shows the control lines of the serial port while a serial connection is up. Its check boxes are cleared and unavailable when _IntelliPort_ is not connected, while a lost connection is being restored and for TCP/UDP sockets:
+
+- **DTR** and **RTS**: the lines that _IntelliPort_ drives. A check mark means that the line is raised. When the port is opened, the lines that the flow control does not drive are raised, whatever state an earlier session left them in; click the check box to toggle such a line. When the flow control chosen in **Configure** drives a line (**CTS/RTS** and **DSR/RTS** drive RTS, **CTS/DTR** and **DSR/DTR** drive DTR), its check box keeps showing the state of the line but cannot be clicked, because the serial driver does not allow changing it. After a lost connection has been restored, the lines that you toggled are set again.
+- **CTS** and **DSR**: the lines that the remote device drives. Their check boxes only show the state of the lines (a check mark means that the line is raised) and cannot be clicked.
+
 ## Roadmap
 
 This roadmap outlines where _IntelliPort_ is heading. It brings together planned improvements, ideas for features that are not available yet, and the maintenance work that goes into every release. Items are grouped by horizon rather than by date, and their order may change as feedback arrives or as the libraries _IntelliPort_ builds on evolve, so please treat it as a statement of intent, not a promise. For everything that has already shipped, see the [Release Notes](https://github.com/mihaimoga/IntelliPort/releases).
@@ -87,7 +92,6 @@ _Last reviewed: November 2026 (version 1.47 in development)._
 ### Under consideration (ideas, not yet committed)
 
 - **Hex view and binary data**: show received bytes in hexadecimal next to their text and send raw bytes. Today everything received is displayed as UTF-8 text and everything sent is UTF-8 text.
-- **Serial control lines**: show and toggle the DTR and RTS lines and show the state of CTS and DSR. Today they are only driven indirectly by the flow control choice in **Configure**.
 - **Native ARM64 and high-DPI support**: a native ARM64 build for Windows on Arm devices (_IntelliPort_ is currently built for x86 and x64) and Per-Monitor V2 DPI awareness for a sharper interface on high-DPI and mixed-DPI displays.
 - **More interface languages**: the interface already comes in Romanian, Russian, German, English, French, Italian, Spanish and Greek. Translations into other languages, for example Turkish, Chinese or Czech (which the genUp4win updater already supports), are welcome as pull requests.
 - **Automated builds**: a GitHub Actions workflow that builds the Win32 and x64 configurations for every pull request, so that contributions get quick feedback.

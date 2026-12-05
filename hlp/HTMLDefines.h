@@ -24,6 +24,10 @@
 #define HID_NETWORK_CONNECT                     0x18008
 #define HID_NETWORK_DISCONNECT                  0x18009
 #define HID_SEND_RECEIVE                        0x1800A
+#define HID_SERIAL_DTR                          0x18023
+#define HID_SERIAL_RTS                          0x18024
+#define HID_SERIAL_CTS                          0x18025
+#define HID_SERIAL_DSR                          0x18026
  
 // Prompts (IDP_*) 
 #define HIDP_OLE_INIT_FAILED                    0x30064
