@@ -1,4 +1,4 @@
-/* Copyright (C) 2014-2026 Stefan-Mihai MOGA
+/* Copyright (C) 2014-2027 Stefan-Mihai MOGA
 This file is part of IntelliPort application developed by Stefan-Mihai MOGA.
 IntelliPort is an alternative Windows version to the famous HyperTerminal!
 
@@ -92,7 +92,7 @@ IntelliPort. If not, see <http://www.opensource.org/licenses/gpl-3.0.html>*/
 
 #define INSTALLER_URL _T("https://www.moga.doctor/freeware/IntelliPortSetup.msi")
 #define APPLICATION_URL _T("https://www.moga.doctor/freeware/IntelliPort.xml")
-#define USER_MANUAL_URL _T("https://www.moga.doctor/intelliport/")
+#define USER_MANUAL_URL _T("https://www.moga.doctor/freeware/IntelliPort.html")
 
 #define CRLF _T("\r\n")
 #define CR _T("\r")
